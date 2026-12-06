@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -18,24 +18,43 @@ import {
   FileCheck2,
   History,
   AlertTriangle,
+  UploadCloud,
+  Trash2,
+  ExternalLink,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, ApiError, IzinRequestItem } from '@/lib/api';
-import { isLoggedIn, clearSession } from '@/lib/auth';
+import { isLoggedIn, clearSession, getJwt } from '@/lib/auth';
 import { formatWitaDate, formatWitaDateTime } from '@/lib/time-client';
 
 type MyIzinDisplayItem = IzinRequestItem & {
   keterangan?: string | null;
+  bukti_url?: string | null;
   review_note?: string | null;
   reviewed_at?: string | null;
 };
 
 type StatusFilter = 'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED';
 
-/**
- * Mengambil tanggal hari ini dalam format YYYY-MM-DD sesuai zona waktu WITA (Asia/Makassar)
- * agar tidak bergeser mundur 1 hari pada pukul 00:00 - 08:00 WITA.
- */
+const API_BASE_URL = (
+  process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'
+).replace(/\/$/, '');
+
+const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
+const ALLOWED_MIME_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'application/pdf',
+];
+
+const STATUS_LEFT_ACCENT: Record<string, string> = {
+  APPROVED: 'border-l-emerald-500',
+  REJECTED: 'border-l-rose-500',
+  PENDING: 'border-l-amber-500',
+};
+
 function getTodayWitaDate(): string {
   try {
     return new Intl.DateTimeFormat('en-CA', {
@@ -49,40 +68,78 @@ function getTodayWitaDate(): string {
   }
 }
 
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 export default function MemberIzinPage() {
   const router = useRouter();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
   const [history, setHistory] = useState<MyIzinDisplayItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [uploadStep, setUploadStep] = useState<'IDLE' | 'UPLOADING' | 'SAVING'>(
+    'IDLE'
+  );
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
+
   const [form, setForm] = useState({
     tanggal: getTodayWitaDate(),
     jenis: 'IZIN' as 'IZIN' | 'SAKIT',
     alasan: '',
   });
 
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [filePreviewUrl, setFilePreviewUrl] = useState<string | null>(null);
+
+  // Bersihkan object URL pratinjau gambar saat file diganti/unmount
+  useEffect(() => {
+    if (!selectedFile || !selectedFile.type.startsWith('image/')) {
+      setFilePreviewUrl(null);
+      return;
+    }
+    const objectUrl = URL.createObjectURL(selectedFile);
+    setFilePreviewUrl(objectUrl);
+    return () => {
+      URL.revokeObjectURL(objectUrl);
+    };
+  }, [selectedFile]);
+
   const loadHistory = useCallback(async () => {
     try {
       setLoading(true);
       const res = await api.getMyIzin();
-      const rawList = Array.isArray(res?.data) ? res.data : [];
-      const normalized: MyIzinDisplayItem[] = rawList.map((item: any) => ({
-        ...item,
-        tanggal: item.tanggal || item.tanggal_izin || '',
-        tanggal_izin: item.tanggal_izin || item.tanggal || '',
-        jenis: String(item.jenis || 'IZIN').toUpperCase(),
-        alasan: item.alasan ?? item.keterangan ?? '',
-        status: String(item.status || 'PENDING').toUpperCase(),
-      }));
+        const rawList = Array.isArray(res?.data) ? res.data : [];
+      const normalized: MyIzinDisplayItem[] = rawList.map((item) => {
+        const raw = item as MyIzinDisplayItem & Record<string, unknown>;
+        return {
+          ...raw,
+          tanggal: String(raw.tanggal || raw.tanggal_izin || ''),
+          tanggal_izin: String(raw.tanggal_izin || raw.tanggal || ''),
+          jenis: String(raw.jenis || 'IZIN').toUpperCase() as 'IZIN' | 'SAKIT',
+          alasan: String(raw.alasan ?? raw.keterangan ?? ''),
+          bukti_url: raw.bukti_url ? String(raw.bukti_url).trim() : null,
+          status: String(raw.status || 'PENDING').toUpperCase() as
+            | 'PENDING'
+            | 'APPROVED'
+            | 'REJECTED',
+        };
+      });
       setHistory(normalized);
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (err instanceof ApiError && err.status === 401) {
         clearSession();
         toast.error('Sesi login telah berakhir, silakan masuk kembali.');
         router.replace('/absensi/login');
         return;
       }
-      toast.error(err?.message || 'Gagal memuat riwayat izin.');
+      const message =
+        err instanceof Error ? err.message : 'Gagal memuat riwayat izin.';
+      toast.error(message);
     } finally {
       setLoading(false);
     }
@@ -130,6 +187,57 @@ export default function MemberIzinPage() {
     );
   }, [history, form.tanggal]);
 
+  const validateAndSelectFile = (file?: File | null): boolean => {
+    if (!file) return false;
+
+    if (!ALLOWED_MIME_TYPES.includes(file.type)) {
+      toast.error(
+        'Format file tidak didukung. Gunakan foto JPG, PNG, WEBP, atau dokumen PDF.'
+      );
+      return false;
+    }
+
+    if (file.size > MAX_FILE_SIZE_BYTES) {
+      toast.error('Ukuran file maksimal 5 MB.');
+      return false;
+    }
+
+    setSelectedFile(file);
+    return true;
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!validateAndSelectFile(file)) {
+      e.target.value = '';
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    if (!submitting) setIsDragging(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    if (submitting) return;
+    const file = e.dataTransfer.files?.[0];
+    validateAndSelectFile(file);
+  };
+
+  const clearSelectedFile = () => {
+    setSelectedFile(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanAlasan = form.alasan.trim();
@@ -144,29 +252,96 @@ export default function MemberIzinPage() {
       return;
     }
 
+    if (!selectedFile) {
+      toast.error(
+        'Dokumentasi izin (surat dokter, surat keterangan orang tua, atau bukti perjalanan) wajib dilampirkan.'
+      );
+      return;
+    }
+
     try {
       setSubmitting(true);
-      await api.submitIzin({
-        tanggal: form.tanggal,
-        tanggal_izin: form.tanggal,
-        jenis: form.jenis,
-        alasan: cleanAlasan,
-      });
+      const token = getJwt() || '';
 
-      toast.success('Pengajuan terkirim! Menunggu verifikasi Pengurus.');
-      setForm((prev) => ({ ...prev, alasan: '' }));
-      setStatusFilter('ALL');
-      await loadHistory();
-    } catch (err: any) {
-      if (err instanceof ApiError && err.status === 401) {
+      // Langkah 1: Unggah file dokumentasi ke Supabase Storage via backend
+      setUploadStep('UPLOADING');
+      const formData = new FormData();
+      formData.append('file', selectedFile);
+
+      const uploadRes = await fetch(
+        `${API_BASE_URL}/api/public/me/izin/upload-bukti`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: formData,
+        }
+      );
+
+      const uploadPayload = await uploadRes.json().catch(() => ({}));
+      if (uploadRes.status === 401) {
         clearSession();
         toast.error('Sesi login telah berakhir, silakan masuk kembali.');
         router.replace('/absensi/login');
         return;
       }
-      toast.error(err?.message || 'Gagal mengirim pengajuan izin.');
+      if (!uploadRes.ok || !uploadPayload?.url) {
+        throw new Error(
+          uploadPayload?.error ||
+            uploadPayload?.message ||
+            'Gagal mengunggah file dokumentasi izin.'
+        );
+      }
+
+      // Langkah 2: Simpan pengajuan izin beserta bukti_url
+      setUploadStep('SAVING');
+      const submitRes = await fetch(`${API_BASE_URL}/api/public/me/izin`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          tanggal: form.tanggal,
+          tanggal_izin: form.tanggal,
+          jenis: form.jenis,
+          alasan: cleanAlasan,
+          bukti_url: uploadPayload.url,
+        }),
+      });
+
+      const submitPayload = await submitRes.json().catch(() => ({}));
+      if (submitRes.status === 401) {
+        clearSession();
+        toast.error('Sesi login telah berakhir, silakan masuk kembali.');
+        router.replace('/absensi/login');
+        return;
+      }
+      if (!submitRes.ok) {
+        throw new Error(
+          submitPayload?.error ||
+            submitPayload?.message ||
+            'Gagal mengirim pengajuan izin.'
+        );
+      }
+
+      toast.success(
+        'Pengajuan & dokumentasi terkirim! Menunggu verifikasi Pengurus.'
+      );
+      setForm((prev) => ({ ...prev, alasan: '' }));
+      clearSelectedFile();
+      setStatusFilter('ALL');
+      await loadHistory();
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : 'Gagal mengirim pengajuan izin.';
+      toast.error(message);
     } finally {
       setSubmitting(false);
+      setUploadStep('IDLE');
     }
   };
 
@@ -194,56 +369,69 @@ export default function MemberIzinPage() {
   };
 
   const trimmedLen = form.alasan.trim().length;
+  const canSubmit = !submitting && trimmedLen >= 5 && Boolean(selectedFile);
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
-      {/* Header Halaman */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-red-50 dark:bg-red-950/80 border border-red-200/70 dark:border-red-800/60 text-[#D32F2F] dark:text-red-200 text-[11px] font-bold mb-1.5">
-            <FileCheck2 className="h-3.5 w-3.5" />
-            <span>Presensi PMR Wira SMKN 1 Pringgabaya</span>
+      {/* HERO HEADER */}
+      <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#D32F2F] via-red-700 to-red-950 p-5 sm:p-6 text-white shadow-xl shadow-red-950/20 dark:shadow-black/40 ring-1 ring-white/15">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-14 -right-14 h-44 w-44 rounded-full bg-white/15 blur-2xl"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-16 -left-12 h-40 w-40 rounded-full bg-rose-400/20 blur-2xl"
+        />
+
+        <div className="relative flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 border border-white/20 text-[10px] font-bold uppercase tracking-wider text-white/95">
+              <FileCheck2 className="h-3.5 w-3.5" />
+              <span>Presensi PMR Wira • SMKN 1 Pringgabaya</span>
+            </div>
+            <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
+              Pengajuan Izin &amp; Sakit
+            </h1>
+            <p className="text-xs sm:text-sm text-white/85 max-w-xl leading-relaxed">
+              Ajukan ketidakhadiran latihan atau piket UKS beserta dokumentasi
+              pendukung. Status otomatis tersinkron ke rekap absensi setelah
+              disetujui pengurus.
+            </p>
           </div>
-          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Pengajuan Izin &amp; Sakit
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-600 dark:text-red-200/75 mt-1 leading-relaxed">
-            Ajukan ketidakhadiran latihan atau piket UKS. Status otomatis
-            tersinkron ke rekap absensi setelah disetujui pengurus.
-          </p>
+
+          <div className="flex items-center gap-2 self-start shrink-0">
+            <Link
+              href="/absensi"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/12 hover:bg-white/20 active:scale-[0.98] border border-white/20 text-xs font-bold text-white transition"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Beranda</span>
+            </Link>
+
+            <Link
+              href="/absensi/history"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-[#D32F2F] hover:bg-red-50 active:scale-[0.98] text-xs font-extrabold shadow-sm transition"
+            >
+              <History className="h-3.5 w-3.5" />
+              <span>Riwayat</span>
+            </Link>
+          </div>
         </div>
+      </section>
 
-        <div className="flex items-center gap-2 self-start sm:self-center shrink-0">
-          <Link
-            href="/absensi"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-[#330C0F] border border-slate-200/80 dark:border-red-900/60 text-xs font-bold text-slate-700 dark:text-red-100 hover:border-[#D32F2F]/50 hover:text-[#D32F2F] transition"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Beranda</span>
-          </Link>
-
-          <Link
-            href="/absensi/history"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-[#330C0F] border border-slate-200/80 dark:border-red-900/60 text-xs font-bold text-slate-700 dark:text-red-100 hover:border-[#D32F2F]/50 hover:text-[#D32F2F] transition"
-          >
-            <History className="h-3.5 w-3.5" />
-            <span>Riwayat</span>
-          </Link>
-        </div>
-      </div>
-
-      {/* Form Pengajuan */}
+      {/* FORM PENGAJUAN */}
       <form
         onSubmit={handleSubmit}
-        className="space-y-4 rounded-3xl border border-slate-200/80 bg-white/95 p-5 sm:p-6 shadow-sm backdrop-blur-md dark:border-red-900/60 dark:bg-[#330C0F]"
+        className="space-y-4 rounded-3xl border border-slate-200/80 bg-white/95 p-5 sm:p-6 shadow-sm backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95"
       >
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <label
               htmlFor="izin-tanggal"
-              className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-red-100"
+              className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200"
             >
-              <CalendarDays className="h-4 w-4 text-[#D32F2F]" />
+              <CalendarDays className="h-4 w-4 text-[#D32F2F] dark:text-red-400" />
               <span>Tanggal Kegiatan / Latihan</span>
             </label>
             <input
@@ -253,12 +441,12 @@ export default function MemberIzinPage() {
               disabled={submitting}
               value={form.tanggal}
               onChange={(e) => setForm({ ...form, tanggal: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-sm font-medium text-slate-900 focus:border-[#D32F2F] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 disabled:opacity-60 dark:border-red-900/70 dark:bg-[#230709] dark:text-white"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-sm font-medium text-slate-900 focus:border-[#D32F2F] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 disabled:opacity-60 dark:border-slate-800 dark:bg-slate-950 dark:text-white dark:focus:border-red-500 transition"
             />
           </div>
 
           <div>
-            <label className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-red-100">
+            <label className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-200">
               Kategori Ketidakhadiran
             </label>
             <div className="grid grid-cols-2 gap-2.5">
@@ -269,7 +457,7 @@ export default function MemberIzinPage() {
                 className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-sm font-extrabold transition ${
                   form.jenis === 'IZIN'
                     ? 'bg-[#D32F2F] text-white shadow-md shadow-red-600/20'
-                    : 'border border-slate-200 bg-slate-50/80 text-slate-700 hover:border-[#D32F2F]/40 dark:border-red-900/60 dark:bg-[#230709] dark:text-red-200'
+                    : 'border border-slate-200 bg-slate-50/80 text-slate-700 hover:border-[#D32F2F]/40 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300 dark:hover:border-red-500/50'
                 }`}
               >
                 <Info className="h-4 w-4" />
@@ -283,7 +471,7 @@ export default function MemberIzinPage() {
                 className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-sm font-extrabold transition ${
                   form.jenis === 'SAKIT'
                     ? 'bg-[#D32F2F] text-white shadow-md shadow-red-600/20'
-                    : 'border border-slate-200 bg-slate-50/80 text-slate-700 hover:border-[#D32F2F]/40 dark:border-red-900/60 dark:bg-[#230709] dark:text-red-200'
+                    : 'border border-slate-200 bg-slate-50/80 text-slate-700 hover:border-[#D32F2F]/40 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300 dark:hover:border-red-500/50'
                 }`}
               >
                 <Stethoscope className="h-4 w-4" />
@@ -294,7 +482,7 @@ export default function MemberIzinPage() {
         </div>
 
         {existingSameDateSubmission && (
-          <div className="flex items-start gap-2.5 rounded-2xl bg-amber-50/90 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/60 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+          <div className="flex items-start gap-2.5 rounded-2xl bg-amber-50/90 dark:bg-amber-950/45 border border-amber-200/80 dark:border-amber-800/60 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
             <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
             <span>
               Anda sudah memiliki pengajuan{' '}
@@ -314,16 +502,16 @@ export default function MemberIzinPage() {
           <div className="mb-1.5 flex items-center justify-between">
             <label
               htmlFor="izin-alasan"
-              className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-red-100"
+              className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200"
             >
-              <FileText className="h-4 w-4 text-[#D32F2F]" />
+              <FileText className="h-4 w-4 text-[#D32F2F] dark:text-red-400" />
               <span>Alasan / Keterangan Lengkap</span>
             </label>
             <span
               className={`text-[11px] font-mono ${
                 trimmedLen > 0 && trimmedLen < 5
                   ? 'text-amber-600 dark:text-amber-400'
-                  : 'text-slate-400 dark:text-red-200/60'
+                  : 'text-slate-400 dark:text-slate-500'
               }`}
             >
               {form.alasan.length}/500
@@ -342,17 +530,129 @@ export default function MemberIzinPage() {
             }
             value={form.alasan}
             onChange={(e) => setForm({ ...form, alasan: e.target.value })}
-            className="w-full rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 text-sm text-slate-900 focus:border-[#D32F2F] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 disabled:opacity-60 dark:border-red-900/70 dark:bg-[#230709] dark:text-white"
+            className="w-full rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#D32F2F] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 disabled:opacity-60 dark:border-slate-800 dark:bg-slate-950 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-red-500 transition"
           />
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-          <p className="text-[11px] text-slate-500 dark:text-red-200/70">
-            Pastikan tanggal sesuai dengan jadwal sesi latihan/piket yang diikuti.
+        {/* Upload Dokumentasi Wajib */}
+        <div>
+          <div className="mb-1.5 flex items-center justify-between">
+            <label
+              htmlFor="izin-dokumentasi"
+              className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200"
+            >
+              <UploadCloud className="h-4 w-4 text-[#D32F2F] dark:text-red-400" />
+              <span>
+                Lampiran Dokumentasi Izin{' '}
+                <span className="text-[#D32F2F] dark:text-red-400">*</span>
+              </span>
+            </label>
+            <span className="text-[11px] text-slate-400 dark:text-slate-500">
+              JPG, PNG, WEBP, PDF • Maks. 5 MB
+            </span>
+          </div>
+
+          <input
+            ref={fileInputRef}
+            id="izin-dokumentasi"
+            type="file"
+            accept="image/jpeg,image/png,image/webp,application/pdf"
+            disabled={submitting}
+            onChange={handleFileChange}
+            className="hidden"
+          />
+
+          {!selectedFile ? (
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => fileInputRef.current?.click()}
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+              className={`w-full rounded-2xl border-2 border-dashed p-5 text-center transition group disabled:opacity-60 ${
+                isDragging
+                  ? 'border-[#D32F2F] bg-red-50/80 dark:border-red-500 dark:bg-red-950/35'
+                  : 'border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/80 hover:border-[#D32F2F] hover:bg-red-50/40 dark:hover:border-red-500/70 dark:hover:bg-slate-900'
+              }`}
+            >
+              <div className="mx-auto mb-2 flex h-11 w-11 items-center justify-center rounded-xl bg-red-50 dark:bg-red-950/70 border border-red-100 dark:border-red-900/60 text-[#D32F2F] dark:text-red-400 group-hover:scale-105 transition">
+                <UploadCloud className="h-5 w-5" />
+              </div>
+              <p className="text-xs sm:text-sm font-bold text-slate-800 dark:text-white">
+                {isDragging
+                  ? 'Lepaskan file di sini...'
+                  : 'Klik atau seret foto / dokumen PDF ke sini'}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">
+                {form.jenis === 'SAKIT'
+                  ? 'Wajib lampirkan foto surat keterangan dokter, resep/obat, atau surat izin orang tua.'
+                  : 'Wajib lampirkan foto surat izin orang tua/wali, surat tugas, atau bukti perjalanan.'}
+              </p>
+            </button>
+          ) : (
+            <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/50 dark:bg-emerald-950/25 p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-100 dark:bg-emerald-900/70 text-emerald-700 dark:text-emerald-300">
+                    {selectedFile.type === 'application/pdf' ? (
+                      <FileText className="h-4 w-4" />
+                    ) : (
+                      <ImageIcon className="h-4 w-4" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="truncate text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                      {selectedFile.name}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {formatFileSize(selectedFile.size)} • Siap diunggah
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:border-[#D32F2F] transition disabled:opacity-50"
+                  >
+                    Ganti
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={clearSelectedFile}
+                    aria-label="Hapus file"
+                    className="rounded-lg bg-rose-100 dark:bg-rose-950/80 p-1.5 text-rose-700 dark:text-rose-300 hover:bg-rose-200 transition disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {filePreviewUrl && (
+                <div className="overflow-hidden rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-950 flex justify-center">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={filePreviewUrl}
+                    alt="Pratinjau dokumentasi izin"
+                    className="max-h-52 w-auto object-contain"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1 border-t border-slate-100 dark:border-slate-800/80">
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            Pengajuan tanpa lampiran dokumentasi tidak dapat dikirimkan.
           </p>
           <button
             type="submit"
-            disabled={submitting || trimmedLen < 5}
+            disabled={!canSubmit}
             className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#D32F2F] to-red-600 px-5 py-3 text-sm font-bold text-white shadow-md shadow-red-600/20 hover:brightness-105 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed transition-all"
           >
             {submitting ? (
@@ -360,12 +660,18 @@ export default function MemberIzinPage() {
             ) : (
               <Send className="h-4 w-4" />
             )}
-            <span>{submitting ? 'Mengirim Pengajuan...' : 'Kirim Pengajuan'}</span>
+            <span>
+              {uploadStep === 'UPLOADING'
+                ? 'Mengunggah Dokumentasi...'
+                : uploadStep === 'SAVING'
+                  ? 'Menyimpan Pengajuan...'
+                  : 'Kirim Pengajuan'}
+            </span>
           </button>
         </div>
       </form>
 
-      {/* Riwayat Pengajuan */}
+      {/* RIWAYAT PENGAJUAN */}
       <div className="space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
@@ -375,7 +681,7 @@ export default function MemberIzinPage() {
             type="button"
             onClick={loadHistory}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-white dark:bg-[#330C0F] border border-slate-200/80 dark:border-red-900/60 px-3 py-1.5 text-xs font-bold text-slate-600 dark:text-red-100 hover:text-[#D32F2F] disabled:opacity-50 transition"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 px-3 py-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-[#D32F2F] dark:hover:text-red-400 disabled:opacity-50 transition"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>Muat Ulang</span>
@@ -399,10 +705,10 @@ export default function MemberIzinPage() {
                   key={tab.key}
                   type="button"
                   onClick={() => setStatusFilter(tab.key)}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold transition shrink-0 ${
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition shrink-0 ${
                     active
-                      ? 'bg-[#D32F2F] text-white shadow-xs'
-                      : 'bg-white dark:bg-[#330C0F] text-slate-600 dark:text-red-100/80 border border-slate-200/80 dark:border-red-900/60 hover:border-[#D32F2F]/50'
+                      ? 'bg-[#D32F2F] text-white shadow-xs shadow-red-600/20'
+                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-800 hover:border-[#D32F2F]/50 dark:hover:border-red-500/60'
                   }`}
                 >
                   <span>{tab.label}</span>
@@ -410,7 +716,7 @@ export default function MemberIzinPage() {
                     className={`rounded-full px-1.5 py-0.2 text-[10px] font-mono ${
                       active
                         ? 'bg-white/20 text-white'
-                        : 'bg-slate-100 dark:bg-red-950 text-slate-600 dark:text-red-200'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                     }`}
                   >
                     {counts[tab.key]}
@@ -422,21 +728,21 @@ export default function MemberIzinPage() {
         )}
 
         {loading ? (
-          <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-200/80 bg-white p-6 text-sm text-slate-500 dark:border-red-900/60 dark:bg-[#330C0F] dark:text-red-200/70">
-            <Loader2 className="h-4 w-4 animate-spin text-[#D32F2F]" />
-            <span>Memuat riwayat pengajuan...</span>
+          <div className="space-y-2.5 animate-pulse">
+            <div className="h-24 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900" />
+            <div className="h-24 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900" />
           </div>
         ) : history.length === 0 ? (
-          <div className="rounded-3xl border border-slate-200/80 bg-white/95 p-7 text-center text-xs sm:text-sm text-slate-500 dark:border-red-900/60 dark:bg-[#330C0F] dark:text-red-200/75">
+          <div className="rounded-3xl border border-slate-200/80 bg-white/95 p-7 text-center text-xs sm:text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
             Belum ada riwayat pengajuan izin atau sakit.
           </div>
         ) : filteredHistory.length === 0 ? (
-          <div className="rounded-2xl border border-slate-200/80 bg-white/95 p-6 text-center text-xs text-slate-500 dark:border-red-900/60 dark:bg-[#330C0F] dark:text-red-200/75 space-y-2">
+          <div className="rounded-2xl border border-slate-200/80 bg-white/95 p-6 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 space-y-2">
             <p>Tidak ada pengajuan pada kategori filter yang dipilih.</p>
             <button
               type="button"
               onClick={() => setStatusFilter('ALL')}
-              className="font-bold text-[#D32F2F] dark:text-red-300 hover:underline"
+              className="font-bold text-[#D32F2F] dark:text-red-400 hover:underline"
             >
               Tampilkan Semua Pengajuan
             </button>
@@ -450,11 +756,18 @@ export default function MemberIzinPage() {
               const verifiedTimestamp =
                 item.reviewed_at ||
                 (item.status !== 'PENDING' ? item.updated_at : null);
+              const safeBuktiUrl =
+                item.bukti_url && /^https?:\/\//i.test(item.bukti_url)
+                  ? item.bukti_url
+                  : null;
+              const upperStatus = (item.status || 'PENDING').toUpperCase();
+              const leftAccent =
+                STATUS_LEFT_ACCENT[upperStatus] || 'border-l-amber-500';
 
               return (
                 <div
                   key={item.id}
-                  className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white/95 p-4 shadow-2xs dark:border-red-900/60 dark:bg-[#330C0F] sm:flex-row sm:items-start"
+                  className={`flex flex-col justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white/95 p-4 shadow-2xs dark:border-slate-800 dark:bg-slate-900/95 border-l-4 ${leftAccent} sm:flex-row sm:items-start transition`}
                 >
                   <div className="space-y-1.5 min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -470,22 +783,34 @@ export default function MemberIzinPage() {
                       >
                         {item.jenis}
                       </span>
+
+                      {safeBuktiUrl && (
+                        <a
+                          href={safeBuktiUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-md bg-red-50 dark:bg-red-950/60 border border-red-200/70 dark:border-red-900/50 px-2 py-0.5 text-[11px] font-bold text-[#D32F2F] dark:text-red-300 hover:bg-[#D32F2F] hover:text-white dark:hover:bg-[#D32F2F] dark:hover:text-white transition"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          <span>Lihat Dokumentasi</span>
+                        </a>
+                      )}
                     </div>
 
-                    <p className="text-xs sm:text-sm text-slate-600 dark:text-red-100/85 leading-relaxed">
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                       {displayReason}
                     </p>
 
                     {reviewerNote && (
-                      <div className="rounded-xl bg-slate-50 dark:bg-[#230709] border border-slate-200/70 dark:border-red-900/50 px-3 py-2 text-xs text-slate-600 dark:text-red-200/80">
-                        <span className="font-bold text-slate-800 dark:text-red-100">
+                      <div className="rounded-xl bg-slate-50 dark:bg-slate-800/90 border border-slate-200/70 dark:border-slate-700/70 px-3 py-2 text-xs text-slate-600 dark:text-slate-300">
+                        <span className="font-bold text-slate-800 dark:text-white">
                           Catatan Pengurus:{' '}
                         </span>
                         <span>{reviewerNote}</span>
                       </div>
                     )}
 
-                    <p className="text-[11px] text-slate-400 dark:text-red-200/55">
+                    <p className="text-[11px] text-slate-400 dark:text-slate-500">
                       Diajukan: {formatWitaDateTime(item.created_at)} WITA
                       {verifiedTimestamp
                         ? ` • Diverifikasi: ${formatWitaDateTime(verifiedTimestamp)} WITA`

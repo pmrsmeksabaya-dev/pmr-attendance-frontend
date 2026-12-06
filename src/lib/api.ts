@@ -421,10 +421,35 @@ export const api = {
       absent: any[];
     }>(`/api/admin/sessions/${id}`),
 
+  markAdminManualAttendance: (
+    sessionId: number,
+    payload: {
+      member_id: string | number;
+      status_kehadiran: 'HADIR' | 'TERLAMBAT' | 'IZIN' | 'SAKIT' | 'ALPA';
+      keterangan?: string;
+    }
+  ) =>
+    apiFetch<{ success: boolean; data?: unknown; message?: string }>(
+      `/api/admin/sessions/${sessionId}/manual-attendance`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
   closeAdminSession: (id: number) =>
     apiFetch<AdminSession>(`/api/admin/sessions/${id}/close`, {
       method: 'POST',
     }),
+
+  bulkDeleteAdminSessions: (ids: number[]) =>
+    apiFetch<{ success: boolean; deletedCount: number; ids: number[] }>(
+      '/api/admin/sessions/bulk',
+      {
+        method: 'DELETE',
+        body: JSON.stringify({ ids }),
+      }
+    ),
 
   deleteAdminSession: (id: number) =>
     apiFetch<{ success: boolean; id: number }>(`/api/admin/sessions/${id}`, {

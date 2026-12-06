@@ -3,19 +3,40 @@
 @tailwind utilities;
 
 :root {
+  color-scheme: light;
+  --pmr-white: #FFFFFF;
+  --pmr-surface: #F8FAFC;
+  --pmr-border: #E2E8F0;
   --pmr-red: #D32F2F;
   --pmr-red-dark: #B71C1C;
   --pmr-red-soft: #FFEBEE;
+}
+
+html.dark {
+  color-scheme: dark;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans), system-ui, -apple-system, sans-serif;
     -webkit-tap-highlight-color: transparent;
+    @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100;
   }
 
   body {
-    @apply bg-slate-50 text-slate-900 antialiased;
+    @apply min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased transition-colors duration-200 selection:bg-red-100 selection:text-[#B71C1C] dark:selection:bg-red-950 dark:selection:text-red-200;
+  }
+
+  input,
+  textarea,
+  select {
+    color-scheme: light;
+  }
+
+  html.dark input,
+  html.dark textarea,
+  html.dark select {
+    color-scheme: dark;
   }
 
   code,
@@ -41,10 +62,15 @@
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(211, 47, 47, 0.65);
+  background: rgba(211, 47, 47, 0.7);
 }
 
 /* Perapian Tampilan Kamera Html5Qrcode */
+#qr-reader {
+  border: none !important;
+  background: transparent !important;
+}
+
 #qr-reader video {
   width: 100% !important;
   height: auto !important;

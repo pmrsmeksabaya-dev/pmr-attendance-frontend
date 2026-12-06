@@ -8,7 +8,6 @@ import { toast } from 'sonner';
 import { getJwt, getUser, clearSession } from '@/lib/auth';
 import { AdminSidebar } from '@/components/admin/AdminSidebar';
 import { OrgLogos } from '@/components/OrgLogos';
-import { ThemeToggle } from '@/components/ThemeToggle';
 
 const SIDEBAR_STORAGE_KEY = 'pmr_admin_sidebar_collapsed';
 
@@ -115,9 +114,9 @@ export default function AdminLayout({
 
   if (!authorized) {
     return (
-      <div className="min-h-dvh flex flex-col items-center justify-center bg-slate-50 dark:bg-[#230709] gap-3 p-4">
+      <div className="min-h-dvh flex flex-col items-center justify-center bg-slate-50 gap-3 p-4">
         <Loader2 className="animate-spin text-[#D32F2F]" size={32} />
-        <p className="text-xs font-semibold text-slate-500 dark:text-red-200/75">
+        <p className="text-xs font-semibold text-slate-500">
           Memverifikasi akses Admin PMR...
         </p>
       </div>
@@ -125,7 +124,7 @@ export default function AdminLayout({
   }
 
   return (
-    <div className="min-h-dvh bg-slate-50/90 dark:bg-[#230709] text-slate-900 dark:text-red-50 print:bg-white print:text-slate-900">
+    <div className="min-h-dvh bg-slate-50 text-slate-900 print:bg-white print:text-slate-900">
       <div className="print:hidden">
         <AdminSidebar
           collapsed={sidebarCollapsed}
@@ -136,29 +135,31 @@ export default function AdminLayout({
       </div>
 
       {/* Mobile Top Bar */}
-      <header className="lg:hidden print:hidden sticky top-0 z-20 h-14 px-3.5 bg-white/95 dark:bg-[#330C0F]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-red-900/60 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
+      <header className="lg:hidden print:hidden sticky top-0 z-20 h-14 px-3.5 bg-white/95 backdrop-blur-md border-b border-slate-200/80 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
             onClick={() => setMobileOpen(true)}
-            className="p-2 rounded-xl text-slate-700 dark:text-red-100 hover:bg-red-50 dark:hover:bg-red-950 shrink-0 transition"
+            className="p-2 rounded-xl text-slate-700 hover:bg-red-50 hover:text-[#D32F2F] shrink-0 transition"
             aria-label="Buka Menu"
           >
             <Menu size={20} />
           </button>
 
-          <Link href="/admin" className="flex items-center gap-2 min-w-0">
-            <OrgLogos size="sm" shape="circle" />
+          <Link href="/admin" className="flex items-center gap-2.5 min-w-0">
+            <div className="shrink-0">
+              <OrgLogos size="sm" shape="circle" />
+            </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="font-extrabold text-xs sm:text-sm tracking-tight text-[#D32F2F] dark:text-white truncate">
+                <span className="font-extrabold text-xs sm:text-sm tracking-tight text-[#D32F2F] truncate">
                   PMR ADMIN
                 </span>
                 <span
-                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[9px] font-extrabold border shrink-0 ${
+                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-extrabold border shrink-0 ${
                     roleLabel === 'OWNER'
-                      ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/80 dark:text-amber-300 dark:border-amber-800/60'
-                      : 'bg-red-50 text-[#D32F2F] border-red-200 dark:bg-red-950/80 dark:text-red-200 dark:border-red-800/60'
+                      ? 'bg-amber-50 text-amber-700 border-amber-200'
+                      : 'bg-red-50 text-[#D32F2F] border-red-200'
                   }`}
                 >
                   <ShieldCheck size={9} />
@@ -167,10 +168,6 @@ export default function AdminLayout({
               </div>
             </div>
           </Link>
-        </div>
-
-        <div className="shrink-0">
-          <ThemeToggle />
         </div>
       </header>
 

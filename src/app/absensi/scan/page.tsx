@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useRef, Suspense } from 'react';
+import { useEffect, useState, useRef, useCallback, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
@@ -18,6 +18,9 @@ import {
   Clock,
   UserCheck,
   History,
+  ArrowLeft,
+  Info,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, ValidateTokenResult, ApiError } from '@/lib/api';
@@ -30,26 +33,46 @@ const QRScanner = dynamic(
   { ssr: false }
 );
 
-/**
- * Mengekstrak nilai token baik dari URL lengkap
- * (misal: "https://pmr-attendance.vercel.app/absensi/scan?token=ABC123"),
- * potongan query ("?token=ABC123"), maupun token mentah langsung.
- */
-function extractQrToken(rawInput: string): string {
-  const trimmed = rawInput.trim();
-  const match = trimmed.match(/[?&]token=([a-zA-Z0-9._-]+)/);
-  if (match?.[1]) return match[1].trim();
+interface SessionMemberInfo {
+  nama?: string;
+  kelas?: string;
+  jenis_kelamin?: string;
+}
+
+function extractQrToken(rawInput: string, fromPaste = false): string {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) return '';
+
+  const match = trimmed.match(/[?&]token=([^&#\s]+)/i);
+  if (match?.[1]) {
+    try {
+      return decodeURIComponent(match[1]).trim().toUpperCase();
+    } catch {
+      return match[1].trim().toUpperCase();
+    }
+  }
 
   try {
     if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
       const url = new URL(trimmed);
       const paramToken = url.searchParams.get('token');
-      if (paramToken) return paramToken.trim();
+      if (paramToken) return paramToken.trim().toUpperCase();
     }
   } catch {
-    // Abaikan jika bukan format URL valid, perlakukan sebagai token mentah
+    // Perlakukan sebagai token mentah
   }
-  return trimmed;
+
+  const compact = trimmed.replace(/\s+/g, '').toUpperCase();
+  if (/^[A-Z0-9._-]{4,64}$/.test(compact)) {
+    return compact;
+  }
+
+  if (fromPaste) {
+    const codeMatch = trimmed.toUpperCase().match(/\b([A-Z0-9]{6,12})\b/);
+    if (codeMatch?.[1]) return codeMatch[1];
+  }
+
+  return compact;
 }
 
 type ExtendedSessionInfo = ValidateTokenResult & {
@@ -62,18 +85,58 @@ function ScanContent() {
   const router = useRouter();
   const params = useSearchParams();
   const tokenFromUrl = params.get('token');
-  const currentUser = getUser();
 
-  const [token, setToken] = useState<string | null>(tokenFromUrl);
+  const [currentUser, setCurrentUser] = useState<SessionMemberInfo | null>(null);
+  const [token, setToken] = useState<string | null>(
+    tokenFromUrl ? extractQrToken(tokenFromUrl, true) : null
+  );
   const [sessionInfo, setSessionInfo] = useState<ExtendedSessionInfo | null>(null);
   const [status, setStatus] = useState<'scan' | 'validating' | 'valid' | 'error'>('scan');
   const [errorMsg, setErrorMsg] = useState('');
   const [manualToken, setManualToken] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Lock agar kamera dan Strict Mode tidak memvalidasi token yang sama berkali-kali
   const isProcessingRef = useRef(false);
   const processedUrlTokenRef = useRef<string | null>(null);
+
+  const handleToken = useCallback(
+    async (rawScanned: string) => {
+      if (isProcessingRef.current) return;
+
+      const cleanToken = extractQrToken(rawScanned, true);
+      if (!cleanToken) {
+        toast.error('Kode QR tidak terbaca.');
+        return;
+      }
+
+      isProcessingRef.current = true;
+      setToken(cleanToken);
+      setStatus('validating');
+
+      try {
+        const info = await api.validateToken(cleanToken);
+        setSessionInfo(info as ExtendedSessionInfo);
+        setStatus('valid');
+      } catch (e: unknown) {
+        if (e instanceof ApiError && e.status === 401) {
+          clearSession();
+          toast.error('Sesi login telah berakhir, silakan masuk kembali.');
+          router.replace('/absensi/login');
+          return;
+        }
+        const msg =
+          e instanceof ApiError
+            ? e.message
+            : 'QR Code tidak valid atau sesi sudah ditutup.';
+        setErrorMsg(msg);
+        setStatus('error');
+        toast.error(msg);
+      } finally {
+        isProcessingRef.current = false;
+      }
+    },
+    [router]
+  );
 
   useEffect(() => {
     if (!isLoggedIn()) {
@@ -81,48 +144,13 @@ function ScanContent() {
       return;
     }
 
+    setCurrentUser(getUser() as SessionMemberInfo | null);
+
     if (tokenFromUrl && processedUrlTokenRef.current !== tokenFromUrl) {
       processedUrlTokenRef.current = tokenFromUrl;
       handleToken(tokenFromUrl);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tokenFromUrl, router]);
-
-  async function handleToken(rawScanned: string) {
-    if (isProcessingRef.current) return;
-
-    const cleanToken = extractQrToken(rawScanned);
-    if (!cleanToken) {
-      toast.error('Kode QR tidak terbaca.');
-      return;
-    }
-
-    isProcessingRef.current = true;
-    setToken(cleanToken);
-    setStatus('validating');
-
-    try {
-      const info = await api.validateToken(cleanToken);
-      setSessionInfo(info as ExtendedSessionInfo);
-      setStatus('valid');
-    } catch (e: any) {
-      if (e instanceof ApiError && e.status === 401) {
-        clearSession();
-        toast.error('Sesi login telah berakhir, silakan masuk kembali.');
-        router.replace('/absensi/login');
-        return;
-      }
-      const msg =
-        e instanceof ApiError
-          ? e.message
-          : 'QR Code tidak valid atau sesi sudah ditutup.';
-      setErrorMsg(msg);
-      setStatus('error');
-      toast.error(msg);
-    } finally {
-      isProcessingRef.current = false;
-    }
-  }
+  }, [tokenFromUrl, router, handleToken]);
 
   async function handleAttend() {
     if (!token || isSubmitting) return;
@@ -135,15 +163,19 @@ function ScanContent() {
 
       const resolvedLokasi =
         (result as { lokasi?: string }).lokasi || sessionInfo?.lokasi || '';
+      const resolvedNama = result.nama || currentUser?.nama || 'Anggota PMR';
+      const resolvedKelas = result.kelas || currentUser?.kelas || '-';
+      const resolvedJk =
+        result.jenis_kelamin || currentUser?.jenis_kelamin || '-';
 
       const qs = new URLSearchParams({
-        nama: result.nama,
-        kelas: result.kelas,
-        jk: result.jenis_kelamin,
-        kegiatan: result.nama_kegiatan,
-        tanggal: result.tanggal_kegiatan,
-        waktu: result.waktu_absen,
-        status: result.status_kehadiran,
+        nama: resolvedNama,
+        kelas: resolvedKelas,
+        jk: resolvedJk,
+        kegiatan: result.nama_kegiatan || sessionInfo?.nama_kegiatan || 'Kegiatan PMR',
+        tanggal: result.tanggal_kegiatan || sessionInfo?.tanggal_kegiatan || '',
+        waktu: result.waktu_absen || '',
+        status: result.status_kehadiran || 'HADIR',
       });
 
       if (resolvedLokasi) {
@@ -151,7 +183,7 @@ function ScanContent() {
       }
 
       router.push(`/absensi/result?${qs.toString()}`);
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (e instanceof ApiError && e.status === 401) {
         clearSession();
         toast.error('Sesi login telah berakhir, silakan masuk kembali.');
@@ -181,22 +213,35 @@ function ScanContent() {
   };
 
   const handleManualInputChange = (rawValue: string) => {
-    const extracted = extractQrToken(rawValue);
+    const extracted = extractQrToken(rawValue, false);
     setManualToken(extracted);
 
-    if (rawValue.includes('token=') && extracted.length >= 6) {
+    if (rawValue.includes('token=') && extracted.length >= 4) {
       handleToken(extracted);
+    }
+  };
+
+  const handleManualInputPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pasted = e.clipboardData.getData('text');
+    if (!pasted) return;
+    const extracted = extractQrToken(pasted, true);
+    if (extracted && extracted !== pasted) {
+      e.preventDefault();
+      setManualToken(extracted);
+      if (extracted.length >= 4) {
+        handleToken(extracted);
+      }
     }
   };
 
   const handlePasteManual = async () => {
     try {
       const clip = await navigator.clipboard.readText();
-      const extracted = extractQrToken(clip);
+      const extracted = extractQrToken(clip, true);
       if (extracted) {
         setManualToken(extracted);
         toast.success('Kode QR ditempel dari clipboard.');
-        if (extracted.length >= 6) {
+        if (extracted.length >= 4) {
           handleToken(extracted);
         }
       } else {
@@ -207,20 +252,44 @@ function ScanContent() {
     }
   };
 
+  const startTimeDisplay = sessionInfo?.jam_mulai || sessionInfo?.waktu_mulai;
+
   return (
     <div className="max-w-lg mx-auto space-y-5">
-      {/* Header Judul Halaman */}
-      <div className="text-center">
-        <OrgLogos size="sm" className="mb-3" />
+      {/* Bar Navigasi Cepat */}
+      <div className="flex items-center justify-between gap-2">
+        <Link
+          href="/absensi"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/95 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-[#D32F2F]/50 hover:text-[#D32F2F] dark:hover:text-red-400 transition"
+        >
+          <ArrowLeft size={14} />
+          <span>Beranda</span>
+        </Link>
 
-        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-50 dark:bg-red-950/80 border border-red-200/70 dark:border-red-800/60 text-[#D32F2F] dark:text-red-200 text-xs font-semibold mb-2">
+        <Link
+          href="/absensi/history"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/95 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-[#D32F2F]/50 hover:text-[#D32F2F] dark:hover:text-red-400 transition"
+        >
+          <History size={14} />
+          <span>Riwayat</span>
+        </Link>
+      </div>
+
+      {/* Header Judul Halaman (flex-col agar logo terpisah baris dari badge & judul) */}
+      <div className="flex flex-col items-center text-center">
+        <div className="mb-3 inline-flex items-center justify-center rounded-2xl bg-white px-4 py-2 shadow-xs border border-slate-200/80 dark:border-white/15">
+          <OrgLogos size="sm" />
+        </div>
+
+        <div className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-red-50 dark:bg-red-950/70 border border-red-200/80 dark:border-red-900/60 text-[#D32F2F] dark:text-red-300 text-xs font-bold mb-2">
           <QrCode size={13} />
           <span>Presensi Kegiatan PMR</span>
         </div>
+
         <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
           Pindai QR Code
         </h2>
-        <p className="text-xs sm:text-sm text-slate-500 dark:text-red-200/75 mt-1">
+        <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-xs sm:max-w-md">
           Arahkan kamera ke QR Code sesi latihan atau kegiatan dari pengurus
         </p>
       </div>
@@ -228,30 +297,30 @@ function ScanContent() {
       {/* STATE 1: SCAN KAMERA & INPUT MANUAL */}
       {status === 'scan' && (
         <>
-          <div className="bg-white/95 dark:bg-[#330C0F] backdrop-blur-md rounded-3xl p-3.5 shadow-lg shadow-slate-900/5 border border-slate-200/80 dark:border-red-900/60 overflow-hidden">
+          <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-3xl p-3.5 shadow-lg shadow-slate-900/5 dark:shadow-black/40 border border-slate-200/80 dark:border-slate-800 overflow-hidden">
             <QRScanner onScan={handleToken} />
           </div>
 
           <div className="relative flex items-center justify-center py-1">
-            <div className="absolute inset-x-0 h-px bg-slate-200/80 dark:bg-red-900/60" />
-            <span className="relative px-3 bg-slate-50 dark:bg-[#230709] text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-red-200/60">
+            <div className="absolute inset-x-0 h-px bg-slate-200 dark:bg-slate-800" />
+            <span className="relative px-3 bg-slate-50 dark:bg-slate-950 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
               atau input manual
             </span>
           </div>
 
-          <div className="bg-white/95 dark:bg-[#330C0F] backdrop-blur-md rounded-2xl p-4 sm:p-5 shadow-sm border border-slate-200/80 dark:border-red-900/60">
+          <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-2xl p-4 sm:p-5 shadow-sm border border-slate-200/80 dark:border-slate-800">
             <div className="flex items-center justify-between mb-2.5">
               <label
                 htmlFor="manual-qr-input"
-                className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-red-100"
+                className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200"
               >
-                <Keyboard size={14} className="text-[#D32F2F]" />
-                <span>Masukkan kode atau tautan QR dari pengurus</span>
+                <Keyboard size={14} className="text-[#D32F2F] dark:text-red-400" />
+                <span>Masukkan kode token (6 digit) atau tautan QR</span>
               </label>
               <button
                 type="button"
                 onClick={handlePasteManual}
-                className="inline-flex items-center gap-1 text-[11px] font-bold text-[#D32F2F] dark:text-red-300 hover:underline"
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-[#D32F2F] dark:text-red-400 hover:underline"
               >
                 <ClipboardPaste size={12} />
                 <span>Paste</span>
@@ -265,18 +334,33 @@ function ScanContent() {
               }}
               className="flex gap-2"
             >
-              <input
-                id="manual-qr-input"
-                type="text"
-                value={manualToken}
-                onChange={(e) => handleManualInputChange(e.target.value)}
-                placeholder="Tempel kode/link QR di sini..."
-                className="flex-1 min-w-0 px-3.5 py-2.5 bg-slate-50/70 dark:bg-red-950/50 focus:bg-white dark:focus:bg-red-950/80 text-slate-900 dark:text-white border border-slate-200 dark:border-red-900/70 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/30 focus:border-[#D32F2F] transition-all"
-              />
+              <div className="relative flex-1 min-w-0">
+                <input
+                  id="manual-qr-input"
+                  type="text"
+                  spellCheck={false}
+                  autoCapitalize="characters"
+                  value={manualToken}
+                  onChange={(e) => handleManualInputChange(e.target.value)}
+                  onPaste={handleManualInputPaste}
+                  placeholder="Contoh: A7X92M"
+                  className="w-full pl-3.5 pr-8 py-2.5 bg-slate-50 focus:bg-white dark:bg-slate-950 dark:focus:bg-slate-950 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-600 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-mono uppercase tracking-wider focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] dark:focus:border-red-500 transition-all"
+                />
+                {manualToken && (
+                  <button
+                    type="button"
+                    onClick={() => setManualToken('')}
+                    aria-label="Hapus kode QR"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
               <button
                 type="submit"
                 disabled={!manualToken.trim()}
-                className="bg-gradient-to-r from-[#D32F2F] to-red-600 text-white px-5 py-2.5 rounded-xl text-sm font-semibold shadow-sm shadow-red-600/20 hover:brightness-105 active:scale-[0.98] disabled:opacity-50 transition-all shrink-0"
+                className="bg-gradient-to-r from-[#D32F2F] to-red-600 text-white px-5 py-2.5 rounded-xl text-sm font-bold shadow-sm shadow-red-600/20 hover:brightness-105 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed transition-all shrink-0"
               >
                 Cek
               </button>
@@ -287,28 +371,30 @@ function ScanContent() {
 
       {/* STATE 2: VALIDATING */}
       {status === 'validating' && (
-        <div className="bg-white/95 dark:bg-[#330C0F] backdrop-blur-md rounded-3xl p-10 shadow-lg shadow-slate-900/5 border border-slate-200/80 dark:border-red-900/60 text-center">
-          <div className="w-16 h-16 rounded-2xl bg-red-50 dark:bg-red-950/80 border border-red-100 dark:border-red-800/60 flex items-center justify-center mx-auto mb-4">
-            <Loader2 className="text-[#D32F2F] animate-spin" size={32} />
+        <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-3xl p-10 shadow-lg shadow-slate-900/5 dark:shadow-black/40 border border-slate-200/80 dark:border-slate-800 text-center">
+          <div className="w-16 h-16 rounded-2xl bg-red-50 dark:bg-red-950/60 border border-red-100 dark:border-red-900/60 flex items-center justify-center mx-auto mb-4">
+            <Loader2 className="text-[#D32F2F] dark:text-red-400 animate-spin" size={32} />
           </div>
           <p className="font-bold text-base text-slate-900 dark:text-white">
-            Memproses...
+            {isSubmitting ? 'Mencatat Kehadiran...' : 'Memproses...'}
           </p>
-          <p className="text-xs text-slate-500 dark:text-red-200/75 mt-1">
-            Memvalidasi token sesi absensi PMR Wira
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            {isSubmitting
+              ? 'Menyimpan bukti presensi Anda ke sistem PMR Wira'
+              : 'Memvalidasi token sesi absensi PMR Wira'}
           </p>
         </div>
       )}
 
       {/* STATE 3: VALID & KONFIRMASI */}
       {status === 'valid' && sessionInfo && (
-        <div className="bg-white/95 dark:bg-[#330C0F] backdrop-blur-md rounded-3xl p-6 shadow-xl shadow-slate-900/5 border border-emerald-200/90 dark:border-emerald-800/70">
+        <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-3xl p-6 shadow-xl shadow-slate-900/5 dark:shadow-black/40 border border-emerald-200 dark:border-emerald-800/60">
           <div className="flex items-center gap-3 mb-4">
-            <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200/70 dark:border-emerald-800/60 flex items-center justify-center shrink-0">
+            <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-center shrink-0">
               <CheckCircle2 className="text-emerald-600 dark:text-emerald-400" size={26} />
             </div>
             <div>
-              <div className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 uppercase tracking-wide">
+              <div className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wide">
                 <ShieldCheck size={12} />
                 <span>Sesi Aktif</span>
               </div>
@@ -319,7 +405,7 @@ function ScanContent() {
           </div>
 
           {currentUser?.nama && (
-            <div className="mb-3.5 px-3.5 py-2 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/50 flex items-center gap-2 text-xs text-emerald-900 dark:text-emerald-200">
+            <div className="mb-3.5 px-3.5 py-2.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800/60 flex items-center gap-2 text-xs text-emerald-900 dark:text-emerald-200">
               <UserCheck size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
               <span className="truncate">
                 Akun: <strong>{currentUser.nama}</strong>
@@ -327,9 +413,9 @@ function ScanContent() {
             </div>
           )}
 
-          <div className="bg-slate-50/90 dark:bg-red-950/45 rounded-2xl p-4 space-y-2.5 text-sm border border-slate-200/70 dark:border-red-900/50">
+          <div className="bg-slate-50/90 dark:bg-slate-950/80 rounded-2xl p-4 space-y-2.5 text-sm border border-slate-200/80 dark:border-slate-800">
             <div>
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-red-200/60 block">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 block">
                 Nama Kegiatan
               </span>
               <span className="font-bold text-base text-slate-900 dark:text-white mt-0.5 block">
@@ -337,18 +423,18 @@ function ScanContent() {
               </span>
             </div>
 
-            <div className="h-px bg-slate-200/70 dark:bg-red-900/50" />
+            <div className="h-px bg-slate-200/80 dark:bg-slate-800" />
 
-            <div className="flex items-center gap-2 text-slate-700 dark:text-red-100 text-xs font-medium">
-              <Calendar size={14} className="text-[#D32F2F] shrink-0" />
+            <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300 text-xs font-medium">
+              <Calendar size={14} className="text-[#D32F2F] dark:text-red-400 shrink-0" />
               <span>{formatWitaDate(sessionInfo.tanggal_kegiatan)}</span>
             </div>
 
-            {sessionInfo.jam_mulai && (
-              <div className="flex items-center gap-2 text-slate-700 dark:text-red-100 text-xs font-medium">
-                <Clock size={14} className="text-[#D32F2F] shrink-0" />
+            {startTimeDisplay && (
+              <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300 text-xs font-medium">
+                <Clock size={14} className="text-[#D32F2F] dark:text-red-400 shrink-0" />
                 <span>
-                  {sessionInfo.jam_mulai.slice(0, 5)}
+                  {startTimeDisplay.slice(0, 5)}
                   {sessionInfo.jam_selesai
                     ? ` – ${sessionInfo.jam_selesai.slice(0, 5)}`
                     : ''}{' '}
@@ -358,9 +444,16 @@ function ScanContent() {
             )}
 
             {sessionInfo.lokasi && (
-              <div className="flex items-center gap-2 text-slate-700 dark:text-red-100 text-xs font-medium">
-                <MapPin size={14} className="text-[#D32F2F] shrink-0" />
+              <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300 text-xs font-medium">
+                <MapPin size={14} className="text-[#D32F2F] dark:text-red-400 shrink-0" />
                 <span>{sessionInfo.lokasi}</span>
+              </div>
+            )}
+
+            {sessionInfo.keterangan && (
+              <div className="flex items-start gap-2 text-slate-600 dark:text-slate-400 text-xs pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                <Info size={14} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <span>{sessionInfo.keterangan}</span>
               </div>
             )}
           </div>
@@ -378,7 +471,7 @@ function ScanContent() {
               type="button"
               onClick={handleResetScan}
               disabled={isSubmitting}
-              className="w-full inline-flex items-center justify-center gap-1.5 bg-white dark:bg-red-950/60 text-slate-600 dark:text-red-200 py-2.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-red-900/60 hover:bg-slate-50 dark:hover:bg-red-950 active:scale-[0.99] transition-all"
+              className="w-full inline-flex items-center justify-center gap-1.5 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 py-2.5 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-[0.99] transition-all"
             >
               <RefreshCw size={13} />
               <span>Batal &amp; Pindai Ulang</span>
@@ -389,9 +482,9 @@ function ScanContent() {
 
       {/* STATE 4: ERROR */}
       {status === 'error' && (
-        <div className="bg-white/95 dark:bg-[#330C0F] backdrop-blur-md rounded-3xl p-6 shadow-lg shadow-slate-900/5 border border-red-200/90 dark:border-red-800/70 text-center">
-          <div className="w-14 h-14 bg-red-50 dark:bg-red-950/80 border border-red-100 dark:border-red-800/60 rounded-2xl flex items-center justify-center mx-auto mb-3.5">
-            <AlertTriangle className="text-red-500" size={28} />
+        <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-3xl p-6 shadow-lg shadow-slate-900/5 dark:shadow-black/40 border border-red-200 dark:border-red-900/60 text-center">
+          <div className="w-14 h-14 bg-red-50 dark:bg-red-950/60 border border-red-100 dark:border-red-900/60 rounded-2xl flex items-center justify-center mx-auto mb-3.5">
+            <AlertTriangle className="text-red-500 dark:text-red-400" size={28} />
           </div>
           <h3 className="font-bold text-lg text-slate-900 dark:text-white">
             Gagal Memproses QR
@@ -403,7 +496,7 @@ function ScanContent() {
             <button
               type="button"
               onClick={handleResetScan}
-              className="w-full inline-flex items-center justify-center gap-2 bg-gradient-to-r from-[#D32F2F] to-red-600 text-white py-3 rounded-2xl text-sm font-semibold shadow-md shadow-red-600/20 hover:brightness-105 active:scale-[0.99] transition-all"
+              className="w-full inline-flex items-center justify-center gap-2 bg-gradient-to-r from-[#D32F2F] to-red-600 text-white py-3 rounded-2xl text-sm font-bold shadow-md shadow-red-600/20 hover:brightness-105 active:scale-[0.99] transition-all"
             >
               <RefreshCw size={15} />
               <span>Pindai Ulang</span>
@@ -411,7 +504,7 @@ function ScanContent() {
 
             <Link
               href="/absensi/history"
-              className="w-full inline-flex items-center justify-center gap-1.5 bg-slate-50 dark:bg-red-950/60 text-slate-600 dark:text-red-200 py-2.5 rounded-xl text-xs font-semibold border border-slate-200/80 dark:border-red-900/60 hover:text-[#D32F2F] transition-all"
+              className="w-full inline-flex items-center justify-center gap-1.5 bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 py-2.5 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 hover:border-[#D32F2F]/50 hover:text-[#D32F2F] dark:hover:text-red-400 transition-all"
             >
               <History size={13} />
               <span>Lihat Riwayat Absensi</span>
@@ -428,7 +521,7 @@ export default function ScanPage() {
     <Suspense
       fallback={
         <div className="flex items-center justify-center py-14">
-          <Loader2 className="text-[#D32F2F] animate-spin" size={32} />
+          <Loader2 className="text-[#D32F2F] dark:text-red-400 animate-spin" size={32} />
         </div>
       }
     >

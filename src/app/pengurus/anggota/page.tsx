@@ -10,6 +10,8 @@ import {
   AlertTriangle,
   Download,
   Users,
+  RotateCcw,
+  RefreshCw,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiFetch } from '@/lib/api';
@@ -38,6 +40,12 @@ interface MemberFull {
   jabatan?: string | null;
 }
 
+const normalizeNullable = (val?: string | null): string | null => {
+  if (!val) return null;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : null;
+};
+
 export default function PengurusAnggotaPage() {
   const [members, setMembers] = useState<MemberFull[]>([]);
   const [search, setSearch] = useState('');
@@ -47,15 +55,14 @@ export default function PengurusAnggotaPage() {
   const [editing, setEditing] = useState<MemberFull | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const loadData = async (q = '') => {
+  const loadData = async () => {
     setLoading(true);
     try {
-      const res = await apiFetch<{ data: MemberFull[] }>(
-        `/api/pengurus/members${q ? `?search=${encodeURIComponent(q)}` : ''}`
-      );
+      const res = await apiFetch<{ data: MemberFull[] }>('/api/pengurus/members');
       setMembers(res.data || []);
-    } catch (e: any) {
-      toast.error(e.message || 'Gagal memuat biodata anggota');
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : 'Gagal memuat biodata anggota';
+      toast.error(message);
     } finally {
       setLoading(false);
     }
@@ -65,32 +72,106 @@ export default function PengurusAnggotaPage() {
     loadData();
   }, []);
 
+  // Tutup modal dengan tombol Escape
+  useEffect(() => {
+    if (!editing) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) setEditing(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editing, saving]);
+
   const filteredMembers = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return members.filter((m) => {
       const matchStatus =
         statusFilter === 'ALL' ||
         (m.status_anggota || '').toUpperCase() === statusFilter;
+
+      const goldar = (m.golongan_darah || '').toUpperCase().trim();
       const matchGoldar =
         goldarFilter === 'ALL' ||
-        (m.golongan_darah || '').toUpperCase().startsWith(goldarFilter);
-      return matchStatus && matchGoldar;
+        (goldarFilter === 'A' ? goldar === 'A' : goldar.startsWith(goldarFilter));
+
+      const matchQuery =
+        !q ||
+        (m.nis || '').toLowerCase().includes(q) ||
+        (m.nisn || '').toLowerCase().includes(q) ||
+        (m.nama || '').toLowerCase().includes(q) ||
+        (m.kelas || '').toLowerCase().includes(q) ||
+        (m.jurusan || '').toLowerCase().includes(q) ||
+        (m.angkatan || '').toLowerCase().includes(q);
+
+      return matchStatus && matchGoldar && matchQuery;
     });
-  }, [members, statusFilter, goldarFilter]);
+  }, [members, statusFilter, goldarFilter, search]);
+
+  const hasActiveFilter =
+    statusFilter !== 'ALL' || goldarFilter !== 'ALL' || search.trim().length > 0;
+
+  const resetFilters = () => {
+    setStatusFilter('ALL');
+    setGoldarFilter('ALL');
+    setSearch('');
+  };
+
+  const openEditModal = (member: MemberFull) => {
+    setEditing({
+      ...member,
+      tanggal_lahir: member.tanggal_lahir ? member.tanggal_lahir.slice(0, 10) : '',
+    });
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing) return;
+
+    if (!editing.nis.trim() || !editing.nama.trim() || !editing.kelas.trim()) {
+      toast.error('NIS, Nama Lengkap, dan Kelas wajib diisi.');
+      return;
+    }
+
     setSaving(true);
     try {
-      await apiFetch<{ data: MemberFull }>(`/api/pengurus/members/${editing.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify(editing),
-      });
-      toast.success(`Biodata ${editing.nama} diperbarui.`);
+      const payload: MemberFull = {
+        ...editing,
+        nis: editing.nis.trim(),
+        nisn: normalizeNullable(editing.nisn),
+        nama: editing.nama.trim(),
+        kelas: editing.kelas.trim(),
+        jurusan: normalizeNullable(editing.jurusan),
+        nomor_whatsapp: editing.nomor_whatsapp.trim(),
+        angkatan: editing.angkatan.trim(),
+        tempat_lahir: normalizeNullable(editing.tempat_lahir),
+        tanggal_lahir: normalizeNullable(editing.tanggal_lahir),
+        email: normalizeNullable(editing.email),
+        nama_orang_tua: normalizeNullable(editing.nama_orang_tua),
+        no_orang_tua: normalizeNullable(editing.no_orang_tua),
+        golongan_darah: normalizeNullable(editing.golongan_darah),
+        tingkatan_pmr: normalizeNullable(editing.tingkatan_pmr) || 'Wira',
+        alergi: normalizeNullable(editing.alergi),
+        jabatan: normalizeNullable(editing.jabatan),
+      };
+
+      const res = await apiFetch<{ data?: MemberFull }>(
+        `/api/pengurus/members/${editing.id}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        }
+      );
+
+      const updatedMember = res?.data ?? payload;
+      setMembers((prev) =>
+        prev.map((item) => (item.id === editing.id ? updatedMember : item))
+      );
+
+      toast.success(`Biodata ${payload.nama} diperbarui.`);
       setEditing(null);
-      loadData(search);
-    } catch (e: any) {
-      toast.error(e.message || 'Gagal menyimpan biodata.');
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : 'Gagal menyimpan biodata.';
+      toast.error(message);
     } finally {
       setSaving(false);
     }
@@ -102,18 +183,33 @@ export default function PengurusAnggotaPage() {
       return;
     }
 
-    const activeFilters: string[] = [];
-    if (statusFilter !== 'ALL') activeFilters.push(`Status: ${statusFilter}`);
-    if (goldarFilter !== 'ALL') activeFilters.push(`Goldar: ${goldarFilter}`);
-    if (search.trim()) activeFilters.push(`Cari: "${search.trim()}"`);
+    try {
+      const activeFilters: string[] = [];
+      if (statusFilter !== 'ALL') activeFilters.push(`Status: ${statusFilter}`);
+      if (goldarFilter !== 'ALL') activeFilters.push(`Goldar: ${goldarFilter}`);
+      if (search.trim()) activeFilters.push(`Cari: "${search.trim()}"`);
 
-    exportBukuIndukMembersExcel(filteredMembers, {
-      unitName: 'PMR Wira Unit SMKN 1 Pringgabaya',
-      filterLabel:
-        activeFilters.length > 0 ? activeFilters.join(' • ') : undefined,
-    });
+      exportBukuIndukMembersExcel(filteredMembers, {
+        unitName: 'PMR Wira Unit SMKN 1 Pringgabaya',
+        filterLabel:
+          activeFilters.length > 0 ? activeFilters.join(' • ') : undefined,
+      });
 
-    toast.success('Buku Induk Anggota (.xlsx) berhasil diunduh.');
+      toast.success('Buku Induk Anggota (.xlsx) berhasil diunduh.');
+    } catch {
+      toast.error('Gagal membuat file Excel Buku Induk.');
+    }
+  };
+
+  const getStatusBadgeClass = (status: string) => {
+    const normalized = (status || '').toUpperCase();
+    if (normalized === 'AKTIF') {
+      return 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300';
+    }
+    if (normalized === 'ALUMNI') {
+      return 'bg-sky-50 text-sky-700 dark:bg-sky-950/70 dark:text-sky-300';
+    }
+    return 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300';
   };
 
   return (
@@ -130,14 +226,27 @@ export default function PengurusAnggotaPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExportExcel}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-red-900/60 bg-white dark:bg-[#330C0F] hover:bg-red-50 dark:hover:bg-red-950/70 text-xs font-bold shadow-sm transition self-start sm:self-auto"
-        >
-          <Download size={15} className="text-[#D32F2F]" />
-          <span>Ekspor Buku Induk (.xlsx)</span>
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={loadData}
+            disabled={loading}
+            title="Muat ulang data"
+            className="inline-flex items-center justify-center p-2.5 rounded-xl border border-slate-200 dark:border-red-900/60 bg-white dark:bg-[#330C0F] hover:bg-red-50 dark:hover:bg-red-950/70 text-xs font-bold shadow-sm transition disabled:opacity-50"
+          >
+            <RefreshCw size={15} className={loading ? 'animate-spin text-[#D32F2F]' : ''} />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            disabled={loading || filteredMembers.length === 0}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-red-900/60 bg-white dark:bg-[#330C0F] hover:bg-red-50 dark:hover:bg-red-950/70 text-xs font-bold shadow-sm transition disabled:opacity-50"
+          >
+            <Download size={15} className="text-[#D32F2F]" />
+            <span>Ekspor Buku Induk (.xlsx)</span>
+          </button>
+        </div>
       </div>
 
       {/* Filter Status, Goldar & Search Bar */}
@@ -145,12 +254,13 @@ export default function PengurusAnggotaPage() {
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/70 text-[#D32F2F] dark:text-red-200 font-extrabold">
             <Users size={13} />
-            {filteredMembers.length} Anggota
+            {filteredMembers.length}
+            {members.length !== filteredMembers.length ? ` / ${members.length}` : ''} Anggota
           </span>
 
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as any)}
+            onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
             aria-label="Filter Status Anggota"
             className="px-3 py-1.5 rounded-lg border bg-slate-50 dark:bg-red-950/50 dark:border-red-900 font-bold"
           >
@@ -162,7 +272,7 @@ export default function PengurusAnggotaPage() {
 
           <select
             value={goldarFilter}
-            onChange={(e) => setGoldarFilter(e.target.value as any)}
+            onChange={(e) => setGoldarFilter(e.target.value as typeof goldarFilter)}
             aria-label="Filter Golongan Darah"
             className="px-3 py-1.5 rounded-lg border bg-slate-50 dark:bg-red-950/50 dark:border-red-900 font-bold"
           >
@@ -172,15 +282,20 @@ export default function PengurusAnggotaPage() {
             <option value="AB">Goldar AB</option>
             <option value="O">Goldar O</option>
           </select>
+
+          {hasActiveFilter && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-slate-600 dark:text-red-200 hover:bg-slate-100 dark:hover:bg-red-950/70 font-semibold transition"
+            >
+              <RotateCcw size={12} />
+              <span>Reset</span>
+            </button>
+          )}
         </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            loadData(search);
-          }}
-          className="relative w-full lg:w-72"
-        >
+        <div className="relative w-full lg:w-72">
           <Search
             size={15}
             className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
@@ -190,9 +305,19 @@ export default function PengurusAnggotaPage() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Cari NIS, NISN, Nama, Kelas..."
-            className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-xs focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+            className="w-full pl-9 pr-8 py-2 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-xs focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
           />
-        </form>
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              aria-label="Hapus pencarian"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Tabel Buku Induk */}
@@ -202,8 +327,17 @@ export default function PengurusAnggotaPage() {
             <Loader2 className="animate-spin mx-auto text-[#D32F2F]" size={26} />
           </div>
         ) : filteredMembers.length === 0 ? (
-          <div className="py-12 text-center text-xs text-slate-500 dark:text-red-200/75">
-            Tidak ada data anggota yang sesuai filter.
+          <div className="py-12 text-center text-xs text-slate-500 dark:text-red-200/75 space-y-2">
+            <p>Tidak ada data anggota yang sesuai filter.</p>
+            {hasActiveFilter && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="text-[#D32F2F] font-bold hover:underline"
+              >
+                Tampilkan semua anggota
+              </button>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -236,7 +370,8 @@ export default function PengurusAnggotaPage() {
                     <td className="px-3 py-2.5">
                       <button
                         type="button"
-                        onClick={() => setEditing(m)}
+                        onClick={() => openEditModal(m)}
+                        title={`Edit biodata ${m.nama}`}
                         className="p-1.5 rounded-lg bg-red-50 dark:bg-red-950 text-[#D32F2F] hover:bg-[#D32F2F] hover:text-white transition"
                       >
                         <Edit3 size={13} />
@@ -248,7 +383,14 @@ export default function PengurusAnggotaPage() {
                         {m.nisn || '-'}
                       </div>
                     </td>
-                    <td className="px-3 py-2.5 font-bold">{m.nama}</td>
+                    <td className="px-3 py-2.5">
+                      <div className="font-bold">{m.nama}</div>
+                      {m.jabatan && (
+                        <div className="text-[10px] font-semibold text-[#D32F2F] dark:text-red-300">
+                          {m.jabatan}
+                        </div>
+                      )}
+                    </td>
                     <td className="px-3 py-2.5">
                       <div className="font-semibold">{m.kelas}</div>
                       {m.jurusan && m.jurusan !== '-' && (
@@ -301,11 +443,9 @@ export default function PengurusAnggotaPage() {
                     </td>
                     <td className="px-3 py-2.5">
                       <span
-                        className={`px-2 py-0.5 rounded-full font-extrabold text-[10px] ${
-                          m.status_anggota === 'AKTIF'
-                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300'
-                            : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                        }`}
+                        className={`px-2 py-0.5 rounded-full font-extrabold text-[10px] ${getStatusBadgeClass(
+                          m.status_anggota
+                        )}`}
                       >
                         {m.status_anggota}
                       </span>
@@ -331,16 +471,18 @@ export default function PengurusAnggotaPage() {
               </h2>
               <button
                 type="button"
+                disabled={saving}
                 onClick={() => setEditing(null)}
-                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-red-950"
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-red-950 disabled:opacity-50"
               >
                 <X size={18} />
               </button>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div>
-                <label className="font-bold block mb-1">NIS</label>
+                <label className="font-bold block mb-1">NIS *</label>
                 <input
+                  required
                   value={editing.nis || ''}
                   onChange={(e) =>
                     setEditing({ ...editing, nis: e.target.value })
@@ -359,8 +501,9 @@ export default function PengurusAnggotaPage() {
                 />
               </div>
               <div>
-                <label className="font-bold block mb-1">Nama Lengkap</label>
+                <label className="font-bold block mb-1">Nama Lengkap *</label>
                 <input
+                  required
                   value={editing.nama || ''}
                   onChange={(e) =>
                     setEditing({ ...editing, nama: e.target.value })
@@ -369,8 +512,9 @@ export default function PengurusAnggotaPage() {
                 />
               </div>
               <div>
-                <label className="font-bold block mb-1">Kelas</label>
+                <label className="font-bold block mb-1">Kelas *</label>
                 <input
+                  required
                   value={editing.kelas || ''}
                   onChange={(e) =>
                     setEditing({ ...editing, kelas: e.target.value })
@@ -385,7 +529,7 @@ export default function PengurusAnggotaPage() {
                   onChange={(e) =>
                     setEditing({ ...editing, jurusan: e.target.value })
                   }
-                  placeholder="Misal: TKJ, RPL, AKL"
+                  placeholder="Misal: TJKT, RPL, AKL"
                   className="w-full px-3 py-2 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
                 />
               </div>
@@ -553,15 +697,16 @@ export default function PengurusAnggotaPage() {
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-red-900/60">
               <button
                 type="button"
+                disabled={saving}
                 onClick={() => setEditing(null)}
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 dark:bg-red-950"
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 dark:bg-red-950 disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="px-5 py-2 rounded-xl text-xs font-bold bg-[#D32F2F] text-white inline-flex items-center gap-1.5"
+                className="px-5 py-2 rounded-xl text-xs font-bold bg-[#D32F2F] text-white inline-flex items-center gap-1.5 disabled:opacity-70"
               >
                 {saving ? (
                   <Loader2 size={14} className="animate-spin" />

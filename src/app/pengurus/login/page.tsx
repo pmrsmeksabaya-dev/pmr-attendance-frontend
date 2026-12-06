@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useRef, Suspense } from 'react';
 import Link from 'next/link';
+import Image from 'next/image';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { toast } from 'sonner';
 import {
@@ -13,9 +14,12 @@ import {
   ShieldCheck,
   UserCheck,
   ShieldAlert,
+  X,
 } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import { saveSession, getUser, isLoggedIn } from '@/lib/auth';
+
+const PENGURUS_ROLES = new Set(['pengurus', 'admin', 'owner']);
 
 function extractToken(raw: string): string {
   const trimmed = raw.trim();
@@ -31,22 +35,25 @@ function PengurusLoginContent() {
 
   const [token, setToken] = useState('');
   const [loading, setLoading] = useState(false);
-  const processedRef = useRef(false);
+  const [redirecting, setRedirecting] = useState(false);
+  const processedUrlRef = useRef(false);
+  const verifyingRef = useRef(false);
 
-  const handleVerify = async (rawToken: string) => {
+  const handleVerify = async (rawToken: string, fromUrl = false) => {
     const clean = extractToken(rawToken);
-    if (!clean || loading) return;
+    if (!clean || verifyingRef.current) return;
 
+    verifyingRef.current = true;
     setLoading(true);
     try {
       const res = await api.verifyMagic(clean, 'pengurus');
       const role = (res.user.role || '').toLowerCase();
 
-      if (role !== 'pengurus' && role !== 'admin' && role !== 'owner') {
+      if (!PENGURUS_ROLES.has(role)) {
         toast.error(
           'Akses ditolak. Akun Anda terdaftar sebagai Anggota biasa, bukan Pengurus PMR.'
         );
-        router.replace('/absensi');
+        if (fromUrl) router.replace('/pengurus/login');
         return;
       }
 
@@ -56,34 +63,43 @@ function PengurusLoginContent() {
         role: res.user.role as any,
       });
 
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('pmr_pengurus_token', res.jwt);
+      }
+
+      setRedirecting(true);
       toast.success(`Selamat datang di Portal Pengurus, ${res.user.nama}`);
       router.replace('/pengurus');
     } catch (e: any) {
+      if (fromUrl) {
+        router.replace('/pengurus/login');
+      }
       toast.error(
         e instanceof ApiError
           ? e.message
           : e?.message || 'Kode OTP atau Magic Link tidak valid / kedaluwarsa.'
       );
     } finally {
+      verifyingRef.current = false;
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (tokenFromUrl && !processedRef.current) {
-      processedRef.current = true;
-      setToken(tokenFromUrl);
-      handleVerify(tokenFromUrl);
+    if (tokenFromUrl && !processedUrlRef.current) {
+      processedUrlRef.current = true;
+      const extracted = extractToken(tokenFromUrl);
+      setToken(extracted);
+      handleVerify(extracted, true);
       return;
     }
 
     if (isLoggedIn()) {
       const u = getUser();
       const role = (u?.role || '').toLowerCase();
-      if (role === 'pengurus' || role === 'admin' || role === 'owner') {
+      if (PENGURUS_ROLES.has(role)) {
+        setRedirecting(true);
         router.replace('/pengurus');
-      } else {
-        router.replace('/absensi');
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -93,13 +109,16 @@ function PengurusLoginContent() {
     const extracted = extractToken(value);
     setToken(extracted);
 
-    // Jika menempelkan URL magic link lengkap atau 6 digit angka OTP secara utuh
-    if (value.includes('token=') && extracted.length >= 16) {
+    const isFullMagicUrl = value.includes('token=') && extracted.length >= 16;
+    const isExactSixDigitOtp = /^\d{6}$/.test(extracted);
+
+    if (isFullMagicUrl || isExactSixDigitOtp) {
       handleVerify(extracted);
     }
   };
 
   const handlePaste = async () => {
+    if (loading || redirecting) return;
     try {
       const clip = await navigator.clipboard.readText();
       if (!clip.trim()) {
@@ -114,7 +133,9 @@ function PengurusLoginContent() {
         handleVerify(extracted);
       }
     } catch {
-      toast.error('Izin clipboard ditolak browser. Tempel manual menggunakan Ctrl+V / Tekan Lama.');
+      toast.error(
+        'Izin clipboard ditolak browser. Tempel manual menggunakan Ctrl+V / Tekan Lama.'
+      );
     }
   };
 
@@ -124,9 +145,12 @@ function PengurusLoginContent() {
         {/* Header Gradient PMR */}
         <div className="bg-gradient-to-r from-[#D32F2F] via-rose-700 to-red-900 p-6 text-center text-white">
           <div className="w-14 h-14 bg-white rounded-full p-2 mx-auto mb-3 shadow-md flex items-center justify-center">
-            <img
+            <Image
               src="/logo-pmr.png"
-              alt="Logo PMR"
+              alt="Logo PMR Wira SMKN 1 Pringgabaya"
+              width={40}
+              height={40}
+              priority
               className="w-full h-full object-contain"
             />
           </div>
@@ -174,28 +198,47 @@ function PengurusLoginContent() {
                 id="pengurus-token-input"
                 type="text"
                 autoComplete="one-time-code"
+                disabled={loading || redirecting}
                 value={token}
                 onChange={(e) => handleInputChange(e.target.value)}
                 placeholder="Contoh: 482910 atau tempel link"
-                className="w-full pl-10 pr-20 py-3 bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 rounded-xl font-mono text-sm tracking-wider text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+                className="w-full pl-10 pr-24 py-3 bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 rounded-xl font-mono text-sm tracking-wider text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F] disabled:opacity-60"
                 autoFocus
               />
-              <button
-                type="button"
-                onClick={handlePaste}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-50 dark:bg-red-950 text-[#D32F2F] dark:text-red-200 text-[11px] font-bold hover:bg-red-100 dark:hover:bg-red-900 transition"
-              >
-                <ClipboardPaste size={12} /> Paste
-              </button>
+              <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                {token && !loading && !redirecting && (
+                  <button
+                    type="button"
+                    onClick={() => setToken('')}
+                    aria-label="Hapus input"
+                    className="p-1 rounded-md text-slate-400 hover:text-slate-600 dark:hover:text-red-200 transition"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={loading || redirecting}
+                  onClick={handlePaste}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-50 dark:bg-red-950 text-[#D32F2F] dark:text-red-200 text-[11px] font-bold hover:bg-red-100 dark:hover:bg-red-900 transition disabled:opacity-50"
+                >
+                  <ClipboardPaste size={12} /> Paste
+                </button>
+              </div>
             </div>
           </div>
 
           <button
             type="submit"
-            disabled={loading || token.trim().length < 6}
+            disabled={loading || redirecting || token.trim().length < 6}
             className="w-full inline-flex items-center justify-center gap-2 bg-[#D32F2F] hover:bg-red-700 text-white font-bold py-3.5 rounded-xl text-sm shadow-md shadow-red-600/20 disabled:opacity-50 transition-all"
           >
-            {loading ? (
+            {redirecting ? (
+              <>
+                <Loader2 size={17} className="animate-spin" />
+                <span>Membuka Dashboard Pengurus...</span>
+              </>
+            ) : loading ? (
               <>
                 <Loader2 size={17} className="animate-spin" />
                 <span>Memverifikasi Akses...</span>
@@ -211,7 +254,9 @@ function PengurusLoginContent() {
           {/* Info Keamanan Sesi */}
           <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-500 dark:text-red-200/60 pt-1">
             <ShieldCheck size={14} className="text-emerald-600 shrink-0" />
-            <span>Sesi terisolasi &amp; setiap aktivitas tercatat di Audit Log.</span>
+            <span>
+              Sesi terisolasi &amp; setiap aktivitas tercatat di Audit Log.
+            </span>
           </div>
 
           {/* Tautan Pindah Portal */}

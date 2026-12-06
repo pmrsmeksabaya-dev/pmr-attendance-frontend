@@ -15,7 +15,6 @@ import {
   X,
 } from 'lucide-react';
 import { clearSession, getUser } from '@/lib/auth';
-import { ThemeToggle } from '../ThemeToggle';
 import { OrgLogos } from '../OrgLogos';
 
 interface AdminSidebarProps {
@@ -55,10 +54,10 @@ export function AdminSidebar({
     const isMini = collapsed && !isMobile;
 
     return (
-      <div className="flex flex-col h-full bg-white dark:bg-[#330C0F] border-r border-slate-200/80 dark:border-red-900/60 text-slate-800 dark:text-red-50">
-        {/* Brand Header: Hanya Logo PMR dengan Background Putih Permanen */}
+      <div className="flex flex-col h-full bg-white border-r border-slate-200/80 text-slate-800">
+        {/* Brand Header: Logo PMR dengan Background Putih */}
         <div
-          className={`h-16 px-4 flex items-center border-b border-slate-100 dark:border-red-900/50 shrink-0 ${
+          className={`h-16 px-4 flex items-center border-b border-slate-100 shrink-0 ${
             isMini ? 'justify-center' : 'justify-between gap-2'
           }`}
         >
@@ -68,13 +67,15 @@ export function AdminSidebar({
             title="PMR Admin — SMKN 1 Pringgabaya"
             className="flex items-center gap-2.5 min-w-0"
           >
-            <OrgLogos size="sm" onlyPmr />
+            <div className="shrink-0">
+              <OrgLogos size="sm" onlyPmr />
+            </div>
             {!isMini && (
               <div className="truncate">
-                <p className="font-extrabold text-sm leading-tight text-[#D32F2F] dark:text-white">
+                <p className="font-extrabold text-sm leading-tight text-[#D32F2F]">
                   PMR ADMIN
                 </p>
-                <p className="text-[11px] text-slate-500 dark:text-red-200/70 truncate">
+                <p className="text-[11px] text-slate-500 truncate">
                   SMKN 1 Pringgabaya
                 </p>
               </div>
@@ -86,7 +87,7 @@ export function AdminSidebar({
               type="button"
               onClick={onCloseMobile}
               aria-label="Tutup menu sidebar"
-              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:text-red-200 dark:hover:bg-red-950 shrink-0"
+              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-700 shrink-0"
             >
               <X size={18} />
             </button>
@@ -97,7 +98,7 @@ export function AdminSidebar({
                 onClick={onToggleCollapse}
                 aria-label="Perkecil Sidebar"
                 title="Perkecil Sidebar"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-[#D32F2F] hover:bg-red-50 dark:hover:bg-red-950 transition shrink-0"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-[#D32F2F] hover:bg-red-50 transition shrink-0"
               >
                 <ChevronLeft size={16} />
               </button>
@@ -113,7 +114,7 @@ export function AdminSidebar({
               onClick={onToggleCollapse}
               aria-label="Perluas Sidebar"
               title="Perluas Sidebar"
-              className="p-2 rounded-xl text-slate-500 hover:text-[#D32F2F] bg-slate-100/80 dark:bg-red-950/60 hover:bg-red-50 transition"
+              className="p-2 rounded-xl text-slate-500 hover:text-[#D32F2F] bg-slate-100/80 hover:bg-red-50 transition"
             >
               <ChevronRight size={16} />
             </button>
@@ -134,7 +135,7 @@ export function AdminSidebar({
                 className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-all ${
                   active
                     ? 'bg-[#D32F2F] text-white shadow-md shadow-red-600/20'
-                    : 'text-slate-600 dark:text-red-100/80 hover:bg-red-50/80 dark:hover:bg-red-950/70 hover:text-[#D32F2F]'
+                    : 'text-slate-600 hover:bg-red-50/80 hover:text-[#D32F2F]'
                 } ${isMini ? 'justify-center' : ''}`}
               >
                 <Icon size={18} className="shrink-0" />
@@ -144,12 +145,12 @@ export function AdminSidebar({
           })}
 
           {/* Pintasan ke Portal Pengurus */}
-          <div className="pt-3 mt-3 border-t border-slate-100 dark:border-red-900/50">
+          <div className="pt-3 mt-3 border-t border-slate-100">
             <Link
               href="/pengurus"
               onClick={onCloseMobile}
               title={isMini ? 'Buka Portal Pengurus' : undefined}
-              className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-amber-700 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-950/70 transition ${
+              className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200/70 hover:bg-amber-100 transition ${
                 isMini ? 'justify-center' : ''
               }`}
             >
@@ -160,35 +161,28 @@ export function AdminSidebar({
         </nav>
 
         {/* Footer User & Logout */}
-        <div className="p-3 border-t border-slate-100 dark:border-red-900/50 bg-slate-50/60 dark:bg-[#230709]/60 space-y-2 shrink-0">
+        <div className="p-3 border-t border-slate-100 bg-slate-50/80 space-y-2 shrink-0">
           {!isMini && user && (
-            <div className="px-3 py-2 rounded-xl bg-white dark:bg-red-950/60 border border-slate-100 dark:border-red-900/50">
-              <p className="text-xs font-bold truncate">{user.nama}</p>
-              <span className="inline-block mt-0.5 px-2 py-0.5 rounded-md bg-red-100 dark:bg-red-900 text-[#D32F2F] dark:text-red-100 text-[10px] font-extrabold uppercase">
+            <div className="px-3 py-2 rounded-xl bg-white border border-slate-200/70">
+              <p className="text-xs font-bold text-slate-900 truncate">
+                {user.nama}
+              </p>
+              <span className="inline-block mt-0.5 px-2 py-0.5 rounded-md bg-red-100 text-[#D32F2F] text-[10px] font-extrabold uppercase">
                 {user.role}
               </span>
             </div>
           )}
 
-          <div
-            className={`flex items-center gap-2 ${
-              isMini ? 'flex-col' : 'justify-between'
-            }`}
+          <button
+            type="button"
+            onClick={handleLogout}
+            title="Keluar"
+            aria-label="Keluar"
+            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-bold text-[#D32F2F] bg-red-50 hover:bg-[#D32F2F] hover:text-white transition"
           >
-            <ThemeToggle />
-            <button
-              type="button"
-              onClick={handleLogout}
-              title="Keluar"
-              aria-label="Keluar"
-              className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-[#D32F2F] bg-red-50 dark:bg-red-950/80 hover:bg-[#D32F2F] hover:text-white transition ${
-                isMini ? 'w-full' : 'flex-1'
-              }`}
-            >
-              <LogOut size={15} />
-              {!isMini && <span>Keluar</span>}
-            </button>
-          </div>
+            <LogOut size={15} />
+            {!isMini && <span>Keluar</span>}
+          </button>
         </div>
       </div>
     );
@@ -209,7 +203,7 @@ export function AdminSidebar({
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
-            className="fixed inset-0 bg-black/55 backdrop-blur-xs"
+            className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs"
             onClick={onCloseMobile}
           />
           <div className="relative z-10 w-64 max-w-[80vw] h-full">

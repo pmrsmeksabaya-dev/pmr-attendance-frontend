@@ -20,6 +20,7 @@ interface OrgLogosProps {
   size?: 'xs' | 'sm' | 'md' | 'lg';
   shape?: 'rounded' | 'circle';
   onlyPmr?: boolean;
+  inline?: boolean;
   logos?: OrgLogoKey[];
   variant?: 'badges' | 'grouped';
   className?: string;
@@ -43,6 +44,7 @@ export function OrgLogos({
   size = 'md',
   shape = 'rounded',
   onlyPmr = false,
+  inline,
   logos,
   variant = 'badges',
   className = '',
@@ -66,15 +68,21 @@ export function OrgLogos({
   if (visibleLogos.length === 0) return null;
 
   const shapeClass = shape === 'circle' ? 'rounded-full' : 'rounded-2xl';
+  const isInline = inline ?? onlyPmr;
+  const layoutClass = isInline ? 'inline-flex' : 'flex w-full';
 
   if (variant === 'grouped') {
-    return (
+    const groupedPill = (
       <div
-        className={`inline-flex items-center justify-center gap-2.5 px-3 py-2 ${shapeClass} !bg-white border border-slate-200/90 dark:border-white/30 shadow-sm select-none ${className}`}
+        className={`inline-flex items-center justify-center gap-2.5 px-3 py-2 ${shapeClass} bg-white !bg-white dark:!bg-white border border-slate-200/90 dark:border-slate-200 shadow-sm select-none ${
+          isInline ? className : ''
+        }`}
       >
         {visibleLogos.map((logo, idx) => (
           <div key={logo.key} className="inline-flex items-center gap-2.5">
-            {idx > 0 && <span className="h-5 w-px bg-slate-200" aria-hidden="true" />}
+            {idx > 0 && (
+              <span className="h-5 w-px bg-slate-200" aria-hidden="true" />
+            )}
             <img
               ref={(el) => {
                 if (el && el.complete && el.naturalWidth === 0) {
@@ -92,15 +100,25 @@ export function OrgLogos({
         ))}
       </div>
     );
+
+    if (isInline) return groupedPill;
+
+    return (
+      <div className={`flex w-full items-center justify-center ${className}`}>
+        {groupedPill}
+      </div>
+    );
   }
 
   return (
-    <div className={`inline-flex items-center justify-center gap-2.5 select-none ${className}`}>
+    <div
+      className={`${layoutClass} items-center justify-center gap-2.5 select-none ${className}`}
+    >
       {visibleLogos.map((logo) => (
         <div
           key={logo.key}
           title={logo.alt}
-          className={`${BADGE_SIZE_CLASSES[size]} ${shapeClass} !bg-white border border-slate-200/90 dark:border-white/30 shadow-sm flex items-center justify-center shrink-0`}
+          className={`${BADGE_SIZE_CLASSES[size]} ${shapeClass} bg-white !bg-white dark:!bg-white border border-slate-200/90 dark:border-slate-200 shadow-sm flex items-center justify-center shrink-0`}
         >
           <img
             ref={(el) => {

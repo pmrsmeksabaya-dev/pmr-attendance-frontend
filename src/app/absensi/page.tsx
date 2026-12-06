@@ -16,12 +16,26 @@ import {
   Sparkles,
   ArrowUpRight,
   FilePlus2,
+  TrendingUp,
+  CheckCircle2,
+  AlertTriangle,
+  FileCheck2,
+  Layers,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { api, ProfileResponse, ApiError } from '@/lib/api';
-import { isLoggedIn, getUser, clearSession } from '@/lib/auth';
+import { api, ProfileResponse, HistoryResponse, ApiError } from '@/lib/api';
+import { isLoggedIn, getUser, clearSession, saveSession, getJwt } from '@/lib/auth';
 import { formatWitaDate } from '@/lib/time-client';
 import { formatKelasJurusan } from '@/lib/jurusan';
+
+interface SessionMember {
+  member_id?: string | number;
+  nama?: string;
+  role?: string;
+  kelas?: string;
+  jenis_kelamin?: string;
+  jabatan?: string;
+}
 
 const ROLE_BADGES: Record<string, { label: string; style: string }> = {
   owner: {
@@ -44,11 +58,11 @@ const ROLE_BADGES: Record<string, { label: string; style: string }> = {
 
 export default function BerandaPage() {
   const router = useRouter();
+  const [sessionUser, setSessionUser] = useState<SessionMember | null>(null);
   const [profile, setProfile] = useState<ProfileResponse | null>(null);
+  const [historySummary, setHistorySummary] = useState<HistoryResponse['summary'] | null>(null);
   const [now, setNow] = useState<Date | null>(null);
   const [loading, setLoading] = useState(true);
-
-  const user = getUser();
 
   useEffect(() => {
     if (!isLoggedIn()) {
@@ -56,25 +70,63 @@ export default function BerandaPage() {
       return;
     }
 
-    api
-      .getProfile()
-      .then(setProfile)
-      .catch((e) => {
-        if (e instanceof ApiError && e.status === 401) {
-          clearSession();
-          toast.error('Sesi login telah berakhir, silakan masuk kembali.');
-          router.replace('/absensi/login');
-          return;
+    const initialUser = getUser() as SessionMember | null;
+    setSessionUser(initialUser);
+
+    let cancelled = false;
+
+    Promise.allSettled([api.getProfile(), api.getHistory()])
+      .then(([profileRes, historyRes]) => {
+        if (cancelled) return;
+
+        if (profileRes.status === 'rejected') {
+          const err = profileRes.reason;
+          if (err instanceof ApiError && err.status === 401) {
+            clearSession();
+            toast.error('Sesi login telah berakhir, silakan masuk kembali.');
+            router.replace('/absensi/login');
+            return;
+          }
+          toast.error(
+            err instanceof Error ? err.message : 'Gagal memuat profil anggota.'
+          );
+        } else {
+          const prof = profileRes.value;
+          setProfile(prof);
+
+          // Sinkronkan atribut kelas/jabatan ke sesi lokal agar halaman bukti presensi & sidebar lengkap
+          const jwt = getJwt();
+          const existingUser = getUser();
+          if (jwt && existingUser) {
+            const updatedSession = {
+              ...existingUser,
+              nama: prof.nama || existingUser.nama,
+              ...(prof.kelas ? { kelas: prof.kelas } : {}),
+              ...(prof.jenis_kelamin ? { jenis_kelamin: prof.jenis_kelamin } : {}),
+              ...(prof.jabatan ? { jabatan: prof.jabatan } : {}),
+            };
+            saveSession(jwt, updatedSession as never);
+            setSessionUser(updatedSession as SessionMember);
+          }
         }
-        toast.error(e.message || 'Gagal memuat profil');
+
+        if (historyRes.status === 'fulfilled' && historyRes.value?.summary) {
+          setHistorySummary(historyRes.value.summary);
+        }
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [router]);
 
   useEffect(() => {
     setNow(new Date());
-    const timer = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(timer);
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
   }, []);
 
   const handleLogout = () => {
@@ -86,30 +138,46 @@ export default function BerandaPage() {
   if (loading) {
     return (
       <div className="space-y-4 animate-pulse">
-        <div className="h-52 bg-slate-200/80 dark:bg-red-950/60 rounded-3xl" />
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
-          <div className="col-span-2 sm:col-span-1 h-32 bg-white dark:bg-[#330C0F] rounded-2xl border border-slate-100 dark:border-red-900/50" />
-          <div className="h-32 bg-white dark:bg-[#330C0F] rounded-2xl border border-slate-100 dark:border-red-900/50" />
-          <div className="h-32 bg-white dark:bg-[#330C0F] rounded-2xl border border-slate-100 dark:border-red-900/50" />
+        <div className="h-52 bg-slate-200/80 dark:bg-slate-800/80 rounded-3xl" />
+        <div className="grid grid-cols-4 gap-2.5">
+          <div className="h-20 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/70 dark:border-slate-800" />
+          <div className="h-20 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/70 dark:border-slate-800" />
+          <div className="h-20 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/70 dark:border-slate-800" />
+          <div className="h-20 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/70 dark:border-slate-800" />
         </div>
-        <div className="h-24 bg-white dark:bg-[#330C0F] rounded-2xl border border-slate-100 dark:border-red-900/50" />
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
+          <div className="col-span-2 sm:col-span-1 h-32 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/70 dark:border-slate-800" />
+          <div className="h-32 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/70 dark:border-slate-800" />
+          <div className="h-32 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/70 dark:border-slate-800" />
+        </div>
+        <div className="h-28 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/70 dark:border-slate-800" />
       </div>
     );
   }
 
-  const currentRole = (user?.role || 'anggota').toLowerCase();
+  const currentRole = (sessionUser?.role || 'anggota').toLowerCase();
   const badge = ROLE_BADGES[currentRole] || ROLE_BADGES.anggota;
   const canAccessPengurus = ['pengurus', 'admin', 'owner'].includes(currentRole);
   const canAccessAdmin = ['admin', 'owner'].includes(currentRole);
 
   const kelasJurusanLabel = profile
     ? formatKelasJurusan(profile.kelas, profile.jurusan)
-    : '';
+    : sessionUser?.kelas || '';
+
+  const summaryMap = (historySummary ?? {}) as Record<string, number | undefined>;
+  const hadirCount = summaryMap.HADIR ?? 0;
+  const terlambatCount = summaryMap.TERLAMBAT ?? 0;
+  const izinSakitCount = (summaryMap.IZIN ?? 0) + (summaryMap.SAKIT ?? 0);
+  const totalSessions = summaryMap.TOTAL ?? 0;
+
+  const presentSessions = hadirCount + terlambatCount;
+  const attendancePercent =
+    totalSessions > 0 ? Math.round((presentSessions / totalSessions) * 100) : null;
 
   return (
     <div className="space-y-5">
       {/* HERO CARD: Digital Member ID + Live WITA Clock */}
-      <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#D32F2F] via-red-700 to-red-950 p-6 text-white shadow-xl shadow-red-950/25 ring-1 ring-white/15">
+      <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#D32F2F] via-red-700 to-red-950 p-5 sm:p-6 text-white shadow-xl shadow-red-950/25 dark:shadow-black/40 ring-1 ring-white/15">
         {/* Dekorasi Ambient Glow */}
         <div
           aria-hidden="true"
@@ -121,25 +189,35 @@ export default function BerandaPage() {
         />
 
         {/* Baris Atas: Role Badge & Tombol Logout */}
-        <div className="relative flex items-center justify-between gap-2">
+        <div className="relative flex items-start justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border backdrop-blur-md ${badge.style}`}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border backdrop-blur-md ${badge.style}`}
             >
               <ShieldCheck size={13} />
-              {badge.label}
+              <span>{badge.label}</span>
             </span>
             {profile?.angkatan && (
-              <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-medium bg-black/20 text-white/90 border border-white/10">
+              <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-semibold bg-black/20 text-white/90 border border-white/15">
                 Angkatan {profile.angkatan}
               </span>
+            )}
+            {attendancePercent !== null && (
+              <Link
+                href="/absensi/history"
+                title="Lihat rekap riwayat presensi"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-400/20 hover:bg-emerald-400/30 text-emerald-100 border border-emerald-300/35 transition"
+              >
+                <TrendingUp size={11} />
+                <span>Kehadiran {attendancePercent}%</span>
+              </Link>
             )}
           </div>
 
           <button
             type="button"
             onClick={handleLogout}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 active:scale-95 text-xs font-semibold text-white/95 ring-1 ring-white/20 transition-all shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/12 hover:bg-white/22 active:scale-95 text-xs font-bold text-white/95 ring-1 ring-white/20 transition-all shrink-0"
             title="Keluar dari akun"
             aria-label="Logout"
           >
@@ -150,16 +228,18 @@ export default function BerandaPage() {
 
         {/* Identitas Anggota */}
         <div className="relative mt-4">
-          <p className="text-xs font-medium text-white/80">
+          <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-white/80">
             Palang Merah Remaja Wira • SMKN 1 Pringgabaya
           </p>
           <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white mt-0.5 truncate">
-            {profile?.nama ?? user?.nama ?? 'Anggota PMR'}
+            {profile?.nama ?? sessionUser?.nama ?? 'Anggota PMR'}
           </h2>
-          {profile && (
+          {(kelasJurusanLabel || profile?.jabatan || sessionUser?.jabatan) && (
             <p className="text-xs sm:text-sm text-white/90 font-medium mt-1">
               {kelasJurusanLabel}
-              {profile.jabatan ? ` — ${profile.jabatan}` : ''}
+              {profile?.jabatan || sessionUser?.jabatan
+                ? `${kelasJurusanLabel ? ' • ' : ''}${profile?.jabatan || sessionUser?.jabatan}`
+                : ''}
             </p>
           )}
         </div>
@@ -194,27 +274,100 @@ export default function BerandaPage() {
         </div>
       </section>
 
+      {/* RINGKASAN KEHADIRAN SINGKAT */}
+      {historySummary && (
+        <section
+          aria-label="Ringkasan Kehadiran"
+          className="grid grid-cols-4 gap-2 sm:gap-3"
+        >
+          <Link
+            href="/absensi/history"
+            className="rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-800 p-3 text-center hover:border-emerald-400/60 transition"
+          >
+            <div className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-emerald-50 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 mb-1">
+              <CheckCircle2 size={14} />
+            </div>
+            <p className="text-base sm:text-lg font-extrabold font-mono text-slate-900 dark:text-white leading-tight">
+              {hadirCount}
+            </p>
+            <p className="text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
+              Hadir
+            </p>
+          </Link>
+
+          <Link
+            href="/absensi/history"
+            className="rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-800 p-3 text-center hover:border-amber-400/60 transition"
+          >
+            <div className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-amber-50 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400 mb-1">
+              <AlertTriangle size={14} />
+            </div>
+            <p className="text-base sm:text-lg font-extrabold font-mono text-slate-900 dark:text-white leading-tight">
+              {terlambatCount}
+            </p>
+            <p className="text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
+              Terlambat
+            </p>
+          </Link>
+
+          <Link
+            href="/absensi/izin"
+            className="rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-800 p-3 text-center hover:border-sky-400/60 transition"
+          >
+            <div className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-sky-50 dark:bg-sky-950/70 text-sky-600 dark:text-sky-400 mb-1">
+              <FileCheck2 size={14} />
+            </div>
+            <p className="text-base sm:text-lg font-extrabold font-mono text-slate-900 dark:text-white leading-tight">
+              {izinSakitCount}
+            </p>
+            <p className="text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
+              Izin/Sakit
+            </p>
+          </Link>
+
+          <Link
+            href="/absensi/history"
+            className="rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-800 p-3 text-center hover:border-[#D32F2F]/50 transition"
+          >
+            <div className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-red-50 dark:bg-red-950/70 text-[#D32F2F] dark:text-red-400 mb-1">
+              <Layers size={14} />
+            </div>
+            <p className="text-base sm:text-lg font-extrabold font-mono text-slate-900 dark:text-white leading-tight">
+              {totalSessions}
+            </p>
+            <p className="text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
+              Total Sesi
+            </p>
+          </Link>
+        </section>
+      )}
+
       {/* MENU AKSI UTAMA */}
       <section className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
-        {/* Tombol Scan QR */}
+        {/* Tombol Scan QR (Primary Action) */}
         <Link
           href="/absensi/scan"
-          className="col-span-2 sm:col-span-1 group rounded-2xl bg-white/95 dark:bg-[#330C0F] backdrop-blur-sm p-5 shadow-sm border border-slate-200/80 dark:border-red-900/60 hover:border-[#D32F2F]/60 dark:hover:border-red-700 hover:shadow-md active:scale-[0.98] transition-all"
+          className="col-span-2 sm:col-span-1 group relative overflow-hidden rounded-2xl bg-gradient-to-br from-red-50/90 via-white to-white dark:from-red-950/35 dark:via-slate-900 dark:to-slate-900 backdrop-blur-sm p-5 shadow-sm border border-red-200/90 dark:border-red-900/60 hover:border-[#D32F2F] dark:hover:border-red-500 hover:shadow-md active:scale-[0.98] transition-all"
         >
           <div className="flex items-start justify-between">
-            <div className="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-950/80 border border-red-100 dark:border-red-800/60 flex items-center justify-center text-[#D32F2F] dark:text-red-300 group-hover:bg-[#D32F2F] group-hover:text-white transition-colors">
+            <div className="w-12 h-12 rounded-2xl bg-[#D32F2F] text-white shadow-md shadow-red-600/20 flex items-center justify-center group-hover:scale-105 transition-transform">
               <QrCode size={24} />
             </div>
             <ArrowUpRight
               size={18}
-              className="text-slate-300 dark:text-red-200/40 group-hover:text-[#D32F2F] dark:group-hover:text-red-300 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all"
+              className="text-[#D32F2F]/70 dark:text-red-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all"
             />
           </div>
           <div className="mt-4">
-            <p className="font-bold text-base tracking-tight text-slate-900 dark:text-white">
-              Scan QR
-            </p>
-            <p className="text-xs text-slate-500 dark:text-red-200/75 mt-0.5">
+            <div className="flex items-center gap-1.5">
+              <p className="font-extrabold text-base tracking-tight text-slate-900 dark:text-white">
+                Scan QR
+              </p>
+              <span className="px-1.5 py-0.5 rounded-md bg-red-100 dark:bg-red-950/80 text-[#D32F2F] dark:text-red-300 text-[10px] font-bold">
+                Utama
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Catat kehadiran sesi
             </p>
           </div>
@@ -223,23 +376,23 @@ export default function BerandaPage() {
         {/* Tombol Riwayat */}
         <Link
           href="/absensi/history"
-          className="group rounded-2xl bg-white/95 dark:bg-[#330C0F] backdrop-blur-sm p-5 shadow-sm border border-slate-200/80 dark:border-red-900/60 hover:border-[#D32F2F]/60 dark:hover:border-red-700 hover:shadow-md active:scale-[0.98] transition-all"
+          className="group rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm p-5 shadow-sm border border-slate-200/80 dark:border-slate-800 hover:border-[#D32F2F]/60 dark:hover:border-red-500/70 hover:shadow-md active:scale-[0.98] transition-all"
         >
           <div className="flex items-start justify-between">
-            <div className="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-950/80 border border-red-100 dark:border-red-800/60 flex items-center justify-center text-[#D32F2F] dark:text-red-300 group-hover:bg-[#D32F2F] group-hover:text-white transition-colors">
+            <div className="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-950/60 border border-red-100 dark:border-red-900/60 flex items-center justify-center text-[#D32F2F] dark:text-red-400 group-hover:bg-[#D32F2F] group-hover:text-white transition-colors">
               <History size={24} />
             </div>
             <ArrowUpRight
               size={18}
-              className="text-slate-300 dark:text-red-200/40 group-hover:text-[#D32F2F] dark:group-hover:text-red-300 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all"
+              className="text-slate-300 dark:text-slate-600 group-hover:text-[#D32F2F] dark:group-hover:text-red-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all"
             />
           </div>
           <div className="mt-4">
             <p className="font-bold text-base tracking-tight text-slate-900 dark:text-white">
               Riwayat
             </p>
-            <p className="text-xs text-slate-500 dark:text-red-200/75 mt-0.5">
-              Rekap absensi saya
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              {totalSessions > 0 ? `${totalSessions} sesi tercatat` : 'Rekap absensi saya'}
             </p>
           </div>
         </Link>
@@ -247,22 +400,22 @@ export default function BerandaPage() {
         {/* Tombol Ajukan Izin */}
         <Link
           href="/absensi/izin"
-          className="group rounded-2xl bg-white/95 dark:bg-[#330C0F] backdrop-blur-sm p-5 shadow-sm border border-slate-200/80 dark:border-red-900/60 hover:border-[#D32F2F]/60 dark:hover:border-red-700 hover:shadow-md active:scale-[0.98] transition-all"
+          className="group rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm p-5 shadow-sm border border-slate-200/80 dark:border-slate-800 hover:border-[#D32F2F]/60 dark:hover:border-red-500/70 hover:shadow-md active:scale-[0.98] transition-all"
         >
           <div className="flex items-start justify-between">
-            <div className="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-950/80 border border-red-100 dark:border-red-800/60 flex items-center justify-center text-[#D32F2F] dark:text-red-300 group-hover:bg-[#D32F2F] group-hover:text-white transition-colors">
+            <div className="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-950/60 border border-red-100 dark:border-red-900/60 flex items-center justify-center text-[#D32F2F] dark:text-red-400 group-hover:bg-[#D32F2F] group-hover:text-white transition-colors">
               <FilePlus2 size={24} />
             </div>
             <ArrowUpRight
               size={18}
-              className="text-slate-300 dark:text-red-200/40 group-hover:text-[#D32F2F] dark:group-hover:text-red-300 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all"
+              className="text-slate-300 dark:text-slate-600 group-hover:text-[#D32F2F] dark:group-hover:text-red-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all"
             />
           </div>
           <div className="mt-4">
             <p className="font-bold text-base tracking-tight text-slate-900 dark:text-white">
               Ajukan Izin
             </p>
-            <p className="text-xs text-slate-500 dark:text-red-200/75 mt-0.5">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Izin &amp; sakit latihan
             </p>
           </div>
@@ -274,10 +427,10 @@ export default function BerandaPage() {
         <section className="space-y-2.5">
           <Link
             href="/pengurus"
-            className="group relative overflow-hidden rounded-2xl bg-white/95 dark:bg-[#330C0F] backdrop-blur-sm p-4 shadow-sm border border-slate-200/80 dark:border-red-900/60 hover:border-[#D32F2F]/70 dark:hover:border-red-700 hover:shadow-md active:scale-[0.99] transition-all flex items-center justify-between gap-3"
+            className="group relative overflow-hidden rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm p-4 shadow-sm border border-slate-200/80 dark:border-slate-800 hover:border-[#D32F2F]/70 dark:hover:border-red-500/70 hover:shadow-md active:scale-[0.99] transition-all flex items-center justify-between gap-3"
           >
             <div className="flex items-center gap-3.5 min-w-0">
-              <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-sky-50 to-red-50 dark:from-red-950 dark:to-rose-950 border border-red-200/60 dark:border-red-800/60 flex items-center justify-center text-[#D32F2F] dark:text-red-300 shrink-0 group-hover:scale-105 transition-transform">
+              <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-sky-50 to-red-50 dark:from-red-950/70 dark:to-slate-800 border border-red-200/60 dark:border-red-900/50 flex items-center justify-center text-[#D32F2F] dark:text-red-400 shrink-0 group-hover:scale-105 transition-transform">
                 <ClipboardList size={21} />
               </div>
               <div className="min-w-0">
@@ -285,17 +438,17 @@ export default function BerandaPage() {
                   <p className="font-bold text-slate-900 dark:text-white text-sm truncate">
                     Portal Pengurus PMR
                   </p>
-                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-red-50 dark:bg-red-950 text-[#D32F2F] dark:text-red-300 text-[10px] font-bold shrink-0">
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-red-50 dark:bg-red-950/70 text-[#D32F2F] dark:text-red-300 text-[10px] font-bold shrink-0">
                     <Sparkles size={10} />
                     Operasional
                   </span>
                 </div>
-                <p className="text-xs text-slate-500 dark:text-red-200/75 truncate mt-0.5">
-                  Kelola sesi QR, verifikasi izin, kas, inventaris &amp; log UKS
+                <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                  Kelola anggota, verifikasi izin, surat, kas, inventaris &amp; log UKS
                 </p>
               </div>
             </div>
-            <div className="w-8 h-8 rounded-full bg-slate-50 dark:bg-red-950 group-hover:bg-[#D32F2F] text-slate-400 dark:text-red-200/70 group-hover:text-white flex items-center justify-center transition-colors shrink-0">
+            <div className="w-8 h-8 rounded-full bg-slate-50 dark:bg-slate-800 group-hover:bg-[#D32F2F] text-slate-400 dark:text-slate-400 group-hover:text-white flex items-center justify-center transition-colors shrink-0">
               <ChevronRight size={17} />
             </div>
           </Link>
@@ -303,10 +456,10 @@ export default function BerandaPage() {
           {canAccessAdmin && (
             <Link
               href="/admin"
-              className="group relative overflow-hidden rounded-2xl bg-white/95 dark:bg-[#330C0F] backdrop-blur-sm p-4 shadow-sm border border-slate-200/80 dark:border-red-900/60 hover:border-[#D32F2F]/70 dark:hover:border-red-700 hover:shadow-md active:scale-[0.99] transition-all flex items-center justify-between gap-3"
+              className="group relative overflow-hidden rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm p-4 shadow-sm border border-slate-200/80 dark:border-slate-800 hover:border-[#D32F2F]/70 dark:hover:border-red-500/70 hover:shadow-md active:scale-[0.99] transition-all flex items-center justify-between gap-3"
             >
               <div className="flex items-center gap-3.5 min-w-0">
-                <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-amber-50 to-red-50 dark:from-red-950 dark:to-rose-950 border border-red-200/60 dark:border-red-800/60 flex items-center justify-center text-[#D32F2F] dark:text-red-300 shrink-0 group-hover:scale-105 transition-transform">
+                <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-amber-50 to-red-50 dark:from-red-950/70 dark:to-slate-800 border border-red-200/60 dark:border-red-900/50 flex items-center justify-center text-[#D32F2F] dark:text-red-400 shrink-0 group-hover:scale-105 transition-transform">
                   <ShieldAlert size={21} />
                 </div>
                 <div className="min-w-0">
@@ -319,14 +472,14 @@ export default function BerandaPage() {
                       {currentRole === 'owner' ? 'Owner' : 'Admin'}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-500 dark:text-red-200/75 truncate mt-0.5">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
                     Manajemen data anggota
                     {currentRole === 'owner' ? ', hak akses role' : ''} &amp; rekap
                     sistem
                   </p>
                 </div>
               </div>
-              <div className="w-8 h-8 rounded-full bg-slate-50 dark:bg-red-950 group-hover:bg-[#D32F2F] text-slate-400 dark:text-red-200/70 group-hover:text-white flex items-center justify-center transition-colors shrink-0">
+              <div className="w-8 h-8 rounded-full bg-slate-50 dark:bg-slate-800 group-hover:bg-[#D32F2F] text-slate-400 dark:text-slate-400 group-hover:text-white flex items-center justify-center transition-colors shrink-0">
                 <ChevronRight size={17} />
               </div>
             </Link>
@@ -335,13 +488,13 @@ export default function BerandaPage() {
       )}
 
       {/* PANDUAN SINGKAT */}
-      <section className="rounded-2xl bg-white/90 dark:bg-[#330C0F] backdrop-blur-sm border border-slate-200/75 dark:border-red-900/60 p-4 sm:p-5 shadow-2xs">
-        <p className="text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-red-200/60 mb-3">
+      <section className="rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 shadow-2xs">
+        <p className="text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-400 mb-3">
           Cara Melakukan Absensi
         </p>
-        <div className="space-y-2.5 text-xs text-slate-700 dark:text-red-100/85">
+        <div className="space-y-2.5 text-xs text-slate-700 dark:text-slate-300">
           <div className="flex items-center gap-2.5">
-            <span className="w-5 h-5 rounded-full bg-red-50 dark:bg-red-950 text-[#D32F2F] dark:text-red-300 font-bold flex items-center justify-center shrink-0 text-[11px] ring-1 ring-red-200/70 dark:ring-red-800/60">
+            <span className="w-5 h-5 rounded-full bg-red-50 dark:bg-red-950/70 text-[#D32F2F] dark:text-red-400 font-bold flex items-center justify-center shrink-0 text-[11px] ring-1 ring-red-200/70 dark:ring-red-900/60">
               1
             </span>
             <span>
@@ -349,7 +502,7 @@ export default function BerandaPage() {
             </span>
           </div>
           <div className="flex items-center gap-2.5">
-            <span className="w-5 h-5 rounded-full bg-red-50 dark:bg-red-950 text-[#D32F2F] dark:text-red-300 font-bold flex items-center justify-center shrink-0 text-[11px] ring-1 ring-red-200/70 dark:ring-red-800/60">
+            <span className="w-5 h-5 rounded-full bg-red-50 dark:bg-red-950/70 text-[#D32F2F] dark:text-red-400 font-bold flex items-center justify-center shrink-0 text-[11px] ring-1 ring-red-200/70 dark:ring-red-900/60">
               2
             </span>
             <span>
@@ -357,7 +510,7 @@ export default function BerandaPage() {
             </span>
           </div>
           <div className="flex items-center gap-2.5">
-            <span className="w-5 h-5 rounded-full bg-red-50 dark:bg-red-950 text-[#D32F2F] dark:text-red-300 font-bold flex items-center justify-center shrink-0 text-[11px] ring-1 ring-red-200/70 dark:ring-red-800/60">
+            <span className="w-5 h-5 rounded-full bg-red-50 dark:bg-red-950/70 text-[#D32F2F] dark:text-red-400 font-bold flex items-center justify-center shrink-0 text-[11px] ring-1 ring-red-200/70 dark:ring-red-900/60">
               3
             </span>
             <span>Kehadiran dan status waktu tercatat otomatis ke sistem</span>

@@ -7,66 +7,113 @@ import {
   Loader2,
   LogOut,
   LayoutDashboard,
+  FileSpreadsheet,
   Users,
   Wallet,
   HeartPulse,
   Package,
   ClipboardList,
+  Mail,
   History,
   Menu,
   X,
   ShieldCheck,
   ChevronLeft,
   ChevronRight,
+  type LucideIcon,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getJwt, getUser, clearSession } from '@/lib/auth';
 import { apiFetch } from '@/lib/api';
-import { ThemeToggle } from '@/components/ThemeToggle';
 
-const NAV_ITEMS = [
+interface NavItem {
+  href: string;
+  label: string;
+  desc: string;
+  icon: LucideIcon;
+  badgeKey?: 'pendingIzin';
+}
+
+interface NavSection {
+  title: string;
+  items: NavItem[];
+}
+
+const NAV_SECTIONS: NavSection[] = [
   {
-    href: '/pengurus',
-    label: 'Ringkasan & Divisi',
-    desc: 'Koordinasi pengurus',
-    icon: LayoutDashboard,
+    title: 'Utama',
+    items: [
+      {
+        href: '/pengurus',
+        label: 'Ringkasan & Divisi',
+        desc: 'Koordinasi pengurus',
+        icon: LayoutDashboard,
+      },
+    ],
   },
   {
-    href: '/pengurus/anggota',
-    label: 'Data Anggota',
-    desc: 'Sekretaris & Keanggotaan',
-    icon: Users,
+    title: 'Menu Sekretaris',
+    items: [
+      {
+        href: '/pengurus/sekretaris',
+        label: 'Menu Sekretaris',
+        desc: 'Workspace & statistik',
+        icon: FileSpreadsheet,
+      },
+      {
+        href: '/pengurus/anggota',
+        label: 'Buku Induk Anggota',
+        desc: 'Biodata, goldar & izin ortu',
+        icon: Users,
+      },
+      {
+        href: '/pengurus/izin',
+        label: 'Persetujuan Izin',
+        desc: 'Izin & sakit anggota',
+        icon: ClipboardList,
+        badgeKey: 'pendingIzin',
+      },
+      {
+        href: '/pengurus/surat',
+        label: 'Arsip & Template Surat',
+        desc: 'Surat keluar, masuk & master',
+        icon: Mail,
+      },
+    ],
   },
   {
-    href: '/pengurus/izin',
-    label: 'Persetujuan Izin',
-    desc: 'Izin & sakit anggota',
-    icon: ClipboardList,
-    badgeKey: 'pendingIzin' as const,
+    title: 'Divisi & Keuangan',
+    items: [
+      {
+        href: '/pengurus/keuangan',
+        label: 'Kas Bendahara',
+        desc: 'Pemasukan & pengeluaran',
+        icon: Wallet,
+      },
+      {
+        href: '/pengurus/uks',
+        label: 'Pelayanan UKS',
+        desc: 'Log pasien & P3K',
+        icon: HeartPulse,
+      },
+      {
+        href: '/pengurus/inventaris',
+        label: 'Inventaris Alat',
+        desc: 'Divisi Perlengkapan',
+        icon: Package,
+      },
+    ],
   },
   {
-    href: '/pengurus/keuangan',
-    label: 'Kas Bendahara',
-    desc: 'Pemasukan & pengeluaran',
-    icon: Wallet,
-  },
-  {
-    href: '/pengurus/uks',
-    label: 'Pelayanan UKS',
-    desc: 'Log pasien & P3K',
-    icon: HeartPulse,
-  },
-  {
-    href: '/pengurus/inventaris',
-    label: 'Inventaris Alat',
-    desc: 'Divisi Perlengkapan',
-    icon: Package,
-  },
-  {
-    href: '/pengurus/audit-log',
-    label: 'Audit Log',
-    desc: 'Jejak aktivitas sistem',
-    icon: History,
+    title: 'Sistem',
+    items: [
+      {
+        href: '/pengurus/audit-log',
+        label: 'Audit Log',
+        desc: 'Jejak aktivitas sistem',
+        icon: History,
+      },
+    ],
   },
 ];
 
@@ -82,6 +129,7 @@ export default function PengurusLayout({
   const [authorized, setAuthorized] = useState(false);
   const [userName, setUserName] = useState('');
   const [userRole, setUserRole] = useState('');
+  const [userJabatan, setUserJabatan] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [pendingIzinCount, setPendingIzinCount] = useState(0);
@@ -112,6 +160,24 @@ export default function PengurusLayout({
     setMobileMenuOpen(false);
   }, [pathname]);
 
+  // Tutup drawer mobile dengan tombol Escape & kunci scroll latar belakang
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+      }
+    };
+
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = '';
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [mobileMenuOpen]);
+
   useEffect(() => {
     if (isLoginPage) {
       setAuthorized(true);
@@ -136,6 +202,7 @@ export default function PengurusLayout({
 
     setUserName(user.nama || 'Pengurus');
     setUserRole(role.toUpperCase());
+    setUserJabatan(String((user as any).jabatan || '').trim());
     setAuthorized(true);
   }, [router, pathname, isLoginPage]);
 
@@ -157,9 +224,17 @@ export default function PengurusLayout({
       }
     };
 
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        fetchPendingCount();
+      }
+    };
+
     fetchPendingCount();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [authorized, isLoginPage, pathname]);
 
@@ -172,17 +247,17 @@ export default function PengurusLayout({
 
   if (!authorized) {
     return (
-      <div className="min-h-dvh flex items-center justify-center bg-slate-50 dark:bg-[#230709]">
+      <div className="min-h-dvh flex items-center justify-center bg-slate-50">
         <Loader2 className="animate-spin text-[#D32F2F]" size={30} />
       </div>
     );
   }
 
   const SidebarContent = ({ isMini = false }: { isMini?: boolean }) => (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full bg-white">
       {/* Brand Header */}
       <div
-        className={`p-4 flex items-center border-b border-slate-100 dark:border-red-900/50 ${
+        className={`p-4 flex items-center border-b border-slate-100 ${
           isMini ? 'justify-center' : 'justify-between'
         }`}
       >
@@ -191,7 +266,7 @@ export default function PengurusLayout({
           title="Portal Pengurus PMR"
           className="flex items-center gap-3 min-w-0"
         >
-          <div className="w-10 h-10 rounded-xl bg-red-50 dark:bg-red-950 p-1.5 border border-red-200/70 dark:border-red-800/60 shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-red-50 p-1.5 border border-red-200/70 shrink-0">
             <img
               src="/logo-pmr.png"
               alt="Logo PMR"
@@ -200,10 +275,10 @@ export default function PengurusLayout({
           </div>
           {!isMini && (
             <div className="min-w-0">
-              <p className="font-extrabold text-xs tracking-wide text-[#D32F2F] dark:text-white truncate">
+              <p className="font-extrabold text-xs tracking-wide text-[#D32F2F] truncate">
                 PORTAL PENGURUS
               </p>
-              <p className="text-[10px] text-slate-500 dark:text-red-200/70 truncate">
+              <p className="text-[10px] text-slate-500 truncate">
                 PMR Wira SMKN 1 Pringgabaya
               </p>
             </div>
@@ -214,7 +289,7 @@ export default function PengurusLayout({
         <button
           type="button"
           onClick={() => setMobileMenuOpen(false)}
-          className="lg:hidden p-2 rounded-xl text-slate-500 hover:bg-slate-100 dark:text-red-200 dark:hover:bg-red-950"
+          className="lg:hidden p-2 rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-700"
           aria-label="Tutup menu"
         >
           <X size={18} />
@@ -227,7 +302,7 @@ export default function PengurusLayout({
             onClick={toggleCollapsed}
             title="Perkecil Sidebar"
             aria-label="Perkecil Sidebar"
-            className="hidden lg:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-[#D32F2F] hover:bg-red-50 dark:hover:bg-red-950 transition"
+            className="hidden lg:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-[#D32F2F] hover:bg-red-50 transition"
           >
             <ChevronLeft size={16} />
           </button>
@@ -242,100 +317,112 @@ export default function PengurusLayout({
             onClick={toggleCollapsed}
             title="Perluas Sidebar"
             aria-label="Perluas Sidebar"
-            className="p-2 rounded-xl text-slate-500 hover:text-[#D32F2F] bg-slate-100/80 dark:bg-red-950/60 hover:bg-red-50 transition"
+            className="p-2 rounded-xl text-slate-500 hover:text-[#D32F2F] bg-slate-100/80 hover:bg-red-50 transition"
           >
             <ChevronRight size={16} />
           </button>
         </div>
       )}
 
-      {/* Daftar Menu Navigasi */}
-      <div className="flex-1 overflow-y-auto px-3 py-4 space-y-1.5">
-        {!isMini && (
-          <p className="px-3 pb-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-red-300/50">
-            Menu Bidang &amp; Divisi
-          </p>
-        )}
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const active =
-            item.href === '/pengurus'
-              ? pathname === '/pengurus'
-              : pathname.startsWith(item.href);
-          const badgeCount =
-            item.badgeKey === 'pendingIzin' ? pendingIzinCount : 0;
+      {/* Daftar Menu Navigasi Berdasarkan Bidang & Sekretaris */}
+      <div className="flex-1 overflow-y-auto px-3 py-4 space-y-4">
+        {NAV_SECTIONS.map((section, sectionIdx) => (
+          <div
+            key={section.title}
+            className={`space-y-1.5 ${
+              isMini && sectionIdx > 0
+                ? 'pt-2 border-t border-slate-100'
+                : ''
+            }`}
+          >
+            {!isMini && (
+              <p className="px-3 pb-0.5 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                {section.title}
+              </p>
+            )}
 
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              title={
-                isMini
-                  ? `${item.label}${badgeCount > 0 ? ` (${badgeCount} pending)` : ''} — ${item.desc}`
-                  : undefined
-              }
-              className={`group relative flex items-center rounded-xl transition-all ${
-                isMini ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2.5'
-              } ${
-                active
-                  ? 'bg-[#D32F2F] text-white shadow-md shadow-red-600/20'
-                  : 'text-slate-700 dark:text-red-100/85 hover:bg-red-50 dark:hover:bg-red-950/60'
-              }`}
-            >
-              <div
-                className={`relative p-1.5 rounded-lg transition-colors shrink-0 ${
-                  active
-                    ? 'bg-white/20 text-white'
-                    : 'bg-slate-100 dark:bg-red-950 text-[#D32F2F] group-hover:bg-red-100'
-                }`}
-              >
-                <Icon size={17} />
-                {isMini && badgeCount > 0 && (
-                  <span className="absolute -top-1 -right-1 h-4 min-w-4 px-1 rounded-full bg-amber-500 text-[9px] font-extrabold text-white flex items-center justify-center shadow">
-                    {badgeCount}
-                  </span>
-                )}
-              </div>
-              {!isMini && (
-                <div className="flex-1 min-w-0 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-xs font-extrabold truncate">
-                      {item.label}
-                    </p>
-                    <p
-                      className={`text-[10px] truncate ${
-                        active
-                          ? 'text-white/80'
-                          : 'text-slate-400 dark:text-red-200/60'
-                      }`}
-                    >
-                      {item.desc}
-                    </p>
+            {section.items.map((item) => {
+              const Icon = item.icon;
+              const active =
+                item.href === '/pengurus'
+                  ? pathname === '/pengurus'
+                  : pathname === item.href ||
+                    pathname.startsWith(`${item.href}/`);
+              const badgeCount =
+                item.badgeKey === 'pendingIzin' ? pendingIzinCount : 0;
+
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  aria-current={active ? 'page' : undefined}
+                  title={
+                    isMini
+                      ? `${item.label}${badgeCount > 0 ? ` (${badgeCount} pending)` : ''} — ${item.desc}`
+                      : undefined
+                  }
+                  className={`group relative flex items-center rounded-xl transition-all ${
+                    isMini ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2.5'
+                  } ${
+                    active
+                      ? 'bg-[#D32F2F] text-white shadow-md shadow-red-600/20'
+                      : 'text-slate-700 hover:bg-red-50/80 hover:text-[#D32F2F]'
+                  }`}
+                >
+                  <div
+                    className={`relative p-1.5 rounded-lg transition-colors shrink-0 ${
+                      active
+                        ? 'bg-white/20 text-white'
+                        : 'bg-slate-100 text-[#D32F2F] group-hover:bg-red-100'
+                    }`}
+                  >
+                    <Icon size={17} />
+                    {isMini && badgeCount > 0 && (
+                      <span className="absolute -top-1 -right-1 h-4 min-w-4 px-1 rounded-full bg-amber-500 text-[9px] font-extrabold text-white flex items-center justify-center shadow">
+                        {badgeCount}
+                      </span>
+                    )}
                   </div>
-                  {badgeCount > 0 && (
-                    <span
-                      className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                        active
-                          ? 'bg-white text-[#D32F2F]'
-                          : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                      }`}
-                    >
-                      {badgeCount}
-                    </span>
+                  {!isMini && (
+                    <div className="flex-1 min-w-0 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold truncate">
+                          {item.label}
+                        </p>
+                        <p
+                          className={`text-[10px] truncate ${
+                            active ? 'text-white/85' : 'text-slate-400'
+                          }`}
+                        >
+                          {item.desc}
+                        </p>
+                      </div>
+                      {badgeCount > 0 && (
+                        <span
+                          className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                            active
+                              ? 'bg-white text-[#D32F2F]'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {badgeCount}
+                        </span>
+                      )}
+                    </div>
                   )}
-                </div>
-              )}
-            </Link>
-          );
-        })}
+                </Link>
+              );
+            })}
+          </div>
+        ))}
 
         {/* Pintasan ke Admin jika role ADMIN / OWNER */}
         {(userRole === 'ADMIN' || userRole === 'OWNER') && (
-          <div className="pt-3 mt-3 border-t border-slate-100 dark:border-red-900/50">
+          <div className="pt-3 border-t border-slate-100">
             <Link
               href="/admin"
               title={isMini ? 'Buka Panel Admin' : undefined}
-              className={`flex items-center rounded-xl text-xs font-bold text-amber-700 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/40 hover:bg-amber-100 transition ${
+              className={`flex items-center rounded-xl text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200/70 hover:bg-amber-100 transition ${
                 isMini ? 'justify-center p-2.5' : 'gap-2.5 px-3.5 py-2.5'
               }`}
             >
@@ -347,35 +434,40 @@ export default function PengurusLayout({
       </div>
 
       {/* Footer Akun & Logout */}
-      <div className="p-3 border-t border-slate-100 dark:border-red-900/50 bg-slate-50/60 dark:bg-[#230709]/60">
+      <div className="p-3 border-t border-slate-100 bg-slate-50/80">
         {isMini ? (
-          <div className="flex flex-col items-center gap-2.5">
-            <ThemeToggle />
+          <div className="flex flex-col items-center">
             <button
               type="button"
               onClick={handleLogout}
               title={`Keluar Portal (${userName})`}
               aria-label="Keluar Portal"
-              className="p-2.5 rounded-xl text-[#D32F2F] bg-red-50 dark:bg-red-950 hover:bg-[#D32F2F] hover:text-white transition"
+              className="p-2.5 rounded-xl text-[#D32F2F] bg-red-50 hover:bg-[#D32F2F] hover:text-white transition"
             >
               <LogOut size={16} />
             </button>
           </div>
         ) : (
           <>
-            <div className="flex items-center justify-between mb-3 px-1">
-              <div className="min-w-0 pr-2">
-                <p className="text-xs font-extrabold truncate">{userName}</p>
-                <span className="inline-block mt-0.5 px-2 py-0.5 rounded-md text-[9px] font-extrabold bg-red-100 dark:bg-red-950 text-[#D32F2F] dark:text-red-200">
+            <div className="mb-3 px-1">
+              <p className="text-xs font-extrabold text-slate-900 truncate">
+                {userName}
+              </p>
+              <div className="flex flex-wrap items-center gap-1 mt-1">
+                <span className="inline-block px-2 py-0.5 rounded-md text-[9px] font-extrabold bg-red-100 text-[#D32F2F]">
                   {userRole || 'PENGURUS'}
                 </span>
+                {userJabatan && (
+                  <span className="inline-block px-2 py-0.5 rounded-md text-[9px] font-bold bg-slate-200/80 text-slate-700 truncate max-w-32">
+                    {userJabatan}
+                  </span>
+                )}
               </div>
-              <ThemeToggle />
             </div>
             <button
               type="button"
               onClick={handleLogout}
-              className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold text-[#D32F2F] bg-red-50 dark:bg-red-950 hover:bg-[#D32F2F] hover:text-white transition"
+              className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold text-[#D32F2F] bg-red-50 hover:bg-[#D32F2F] hover:text-white transition"
             >
               <LogOut size={14} />
               <span>Keluar Portal</span>
@@ -387,14 +479,14 @@ export default function PengurusLayout({
   );
 
   return (
-    <div className="min-h-dvh bg-slate-50 dark:bg-[#230709] text-slate-900 dark:text-red-50 flex flex-col lg:flex-row">
+    <div className="min-h-dvh bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
       {/* Topbar Sticky khusus Mobile & Tablet (< lg) */}
-      <header className="lg:hidden sticky top-0 z-30 bg-white/95 dark:bg-[#330C0F]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-red-900/60 px-4 py-3 flex items-center justify-between">
+      <header className="lg:hidden sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-4 py-3 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <button
             type="button"
             onClick={() => setMobileMenuOpen(true)}
-            className="relative p-2 rounded-xl bg-red-50 dark:bg-red-950 text-[#D32F2F] hover:bg-red-100 transition"
+            className="relative p-2 rounded-xl bg-red-50 text-[#D32F2F] hover:bg-red-100 transition"
             aria-label="Buka menu sidebar"
           >
             <Menu size={20} />
@@ -411,26 +503,30 @@ export default function PengurusLayout({
               className="w-7 h-7 object-contain"
             />
             <div>
-              <p className="font-extrabold text-xs text-[#D32F2F] dark:text-white leading-none">
+              <p className="font-extrabold text-xs text-[#D32F2F] leading-none">
                 PORTAL PENGURUS
               </p>
-              <p className="text-[10px] text-slate-500 dark:text-red-200/70 mt-0.5">
+              <p className="text-[10px] text-slate-500 mt-0.5">
                 PMR Wira SMKN 1 Pringgabaya
               </p>
             </div>
           </div>
         </div>
-        <ThemeToggle />
       </header>
 
       {/* Overlay & Slide-over Drawer Sidebar Mobile */}
       {mobileMenuOpen && (
-        <div className="lg:hidden fixed inset-0 z-50 flex">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigasi Portal Pengurus"
+          className="lg:hidden fixed inset-0 z-50 flex"
+        >
           <div
-            className="fixed inset-0 bg-black/50 backdrop-blur-xs transition-opacity"
+            className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs transition-opacity"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <aside className="relative w-72 max-w-[82vw] bg-white dark:bg-[#330C0F] h-full shadow-2xl border-r border-slate-200 dark:border-red-900/60 z-10">
+          <aside className="relative w-72 max-w-[82vw] bg-white h-full shadow-2xl border-r border-slate-200 z-10">
             <SidebarContent isMini={false} />
           </aside>
         </div>
@@ -438,7 +534,7 @@ export default function PengurusLayout({
 
       {/* Sidebar Sticky Desktop (>= lg) dengan transisi lebar */}
       <aside
-        className={`hidden lg:block lg:sticky lg:top-0 lg:h-dvh bg-white dark:bg-[#330C0F] border-r border-slate-200/80 dark:border-red-900/60 shrink-0 transition-all duration-200 ${
+        className={`hidden lg:block lg:sticky lg:top-0 lg:h-dvh bg-white border-r border-slate-200/80 shrink-0 transition-all duration-200 ${
           collapsed ? 'lg:w-20' : 'lg:w-68'
         }`}
       >

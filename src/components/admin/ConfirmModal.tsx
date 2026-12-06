@@ -35,34 +35,26 @@ const VARIANT_STYLES: Record<
   }
 > = {
   danger: {
-    iconBg:
-      'bg-red-100 dark:bg-red-950/90 text-[#D32F2F] border-red-200/80 dark:border-red-800/70',
-    badge:
-      'bg-red-50 dark:bg-red-950/70 border-red-200/70 dark:border-red-900/70 text-[#D32F2F] dark:text-red-200',
+    iconBg: 'bg-red-50 text-[#D32F2F] border-red-200/80',
+    badge: 'bg-red-50 border-red-200/80 text-[#D32F2F]',
     button: 'bg-[#D32F2F] hover:bg-red-700 shadow-red-600/20',
     Icon: AlertTriangle,
   },
   warning: {
-    iconBg:
-      'bg-amber-100 dark:bg-amber-950/80 text-amber-600 dark:text-amber-400 border-amber-200/80 dark:border-amber-800/70',
-    badge:
-      'bg-amber-50 dark:bg-amber-950/60 border-amber-200/70 dark:border-amber-900/70 text-amber-700 dark:text-amber-200',
+    iconBg: 'bg-amber-50 text-amber-600 border-amber-200/80',
+    badge: 'bg-amber-50 border-amber-200/80 text-amber-700',
     button: 'bg-amber-600 hover:bg-amber-700 shadow-amber-600/20',
     Icon: ShieldAlert,
   },
   success: {
-    iconBg:
-      'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400 border-emerald-200/80 dark:border-emerald-800/70',
-    badge:
-      'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200/70 dark:border-emerald-900/70 text-emerald-700 dark:text-emerald-200',
+    iconBg: 'bg-emerald-50 text-emerald-600 border-emerald-200/80',
+    badge: 'bg-emerald-50 border-emerald-200/80 text-emerald-700',
     button: 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20',
     Icon: CheckCircle2,
   },
   info: {
-    iconBg:
-      'bg-sky-100 dark:bg-sky-950/80 text-sky-600 dark:text-sky-400 border-sky-200/80 dark:border-sky-800/70',
-    badge:
-      'bg-sky-50 dark:bg-sky-950/60 border-sky-200/70 dark:border-sky-900/70 text-sky-700 dark:text-sky-200',
+    iconBg: 'bg-sky-50 text-sky-600 border-sky-200/80',
+    badge: 'bg-sky-50 border-sky-200/80 text-sky-700',
     button: 'bg-sky-600 hover:bg-sky-700 shadow-sky-600/20',
     Icon: Info,
   },
@@ -118,15 +110,15 @@ export function ConfirmModal({
       {/* Backdrop */}
       <div
         aria-hidden="true"
-        className="fixed inset-0 bg-black/60 backdrop-blur-xs transition-opacity"
+        className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs transition-opacity"
         onClick={loading ? undefined : onClose}
       />
 
       {/* Modal Box */}
-      <div className="relative z-10 w-full sm:max-w-md bg-white dark:bg-[#330C0F] rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-red-900/60 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+      <div className="relative z-10 w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200/80 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
         {/* Indikator Bottom Sheet khusus Mobile */}
         <div className="sm:hidden flex justify-center pt-2.5">
-          <span className="w-10 h-1 rounded-full bg-slate-200 dark:bg-red-900/70" />
+          <span className="w-10 h-1 rounded-full bg-slate-200" />
         </div>
 
         {/* Top Accent & Close */}
@@ -140,7 +132,7 @@ export function ConfirmModal({
             <div className="min-w-0">
               <h3
                 id={titleId}
-                className="text-base font-extrabold text-slate-900 dark:text-white leading-snug"
+                className="text-base font-extrabold text-slate-900 leading-snug"
               >
                 {title}
               </h3>
@@ -159,7 +151,7 @@ export function ConfirmModal({
             disabled={loading}
             onClick={onClose}
             aria-label="Tutup dialog"
-            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-red-950/70 disabled:opacity-40 transition shrink-0"
+            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 disabled:opacity-40 transition shrink-0"
           >
             <X size={18} />
           </button>
@@ -169,19 +161,19 @@ export function ConfirmModal({
         <div className="px-6 pb-5">
           <p
             id={descId}
-            className="text-xs leading-relaxed text-slate-600 dark:text-red-100/80"
+            className="text-xs leading-relaxed text-slate-600"
           >
             {description}
           </p>
         </div>
 
         {/* Footer Actions */}
-        <div className="px-6 py-4 bg-slate-50/80 dark:bg-red-950/40 border-t border-slate-100 dark:border-red-900/50 flex items-center justify-end gap-2.5">
+        <div className="px-6 py-4 bg-slate-50/80 border-t border-slate-100 flex items-center justify-end gap-2.5">
           <button
             type="button"
             disabled={loading}
             onClick={onClose}
-            className="flex-1 sm:flex-initial px-4 py-2.5 rounded-xl text-xs font-bold text-slate-700 dark:text-red-100 bg-white dark:bg-[#2A090C] border border-slate-200 dark:border-red-900/60 hover:bg-slate-100 dark:hover:bg-red-950 disabled:opacity-50 transition"
+            className="flex-1 sm:flex-initial px-4 py-2.5 rounded-xl text-xs font-bold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-50 transition"
           >
             {cancelText}
           </button>

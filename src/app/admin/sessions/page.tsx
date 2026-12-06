@@ -18,6 +18,10 @@ import {
   Search,
   RotateCcw,
   Timer,
+  Lock,
+  CheckSquare,
+  Square,
+  CalendarClock,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, AdminSession, ApiError } from '@/lib/api';
@@ -27,15 +31,51 @@ import { ConfirmModal } from '@/components/admin/ConfirmModal';
 
 type SessionFilterStatus = 'ALL' | 'OPEN' | 'CLOSED';
 
+interface SessionAdminUser {
+  role?: string;
+}
+
+interface CreatedSessionResponse {
+  id?: string | number;
+  data?: { id?: string | number } | null;
+  session?: { id?: string | number } | null;
+}
+
+const QUICK_ACTIVITY_PRESETS = [
+  'Latihan Rutin PMR Wira',
+  'Piket UKS & Pelayanan Kesehatan',
+  'Rapat Koordinasi Pengurus',
+  'Simulasi Pertolongan Pertama',
+] as const;
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) return err.message;
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
+
 function getTodayWita(): string {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Makassar',
   }).format(new Date());
 }
 
+function getCurrentTimeWita(): string {
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Makassar',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date());
+  } catch {
+    return '15:00';
+  }
+}
+
 export default function AdminSessionsPage() {
   const router = useRouter();
-  const currentUser = getUser();
+  const [currentUser, setCurrentUser] = useState<SessionAdminUser | null>(null);
   const isOwner = (currentUser?.role || '').toLowerCase() === 'owner';
 
   const [sessions, setSessions] = useState<AdminSession[]>([]);
@@ -45,8 +85,18 @@ export default function AdminSessionsPage() {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<SessionFilterStatus>('ALL');
 
+  // State seleksi massal (Khusus Owner)
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+
   const [createOpen, setCreateOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const [sessionToClose, setSessionToClose] = useState<AdminSession | null>(
+    null
+  );
+  const [closing, setClosing] = useState(false);
 
   const [sessionToDelete, setSessionToDelete] = useState<AdminSession | null>(
     null
@@ -56,10 +106,14 @@ export default function AdminSessionsPage() {
   const [form, setForm] = useState({
     nama_kegiatan: '',
     tanggal_kegiatan: getTodayWita(),
-    waktu_mulai: '15:00',
+    waktu_mulai: getCurrentTimeWita(),
     lokasi: 'Lapangan SMKN 1 Pringgabaya',
     batas_terlambat_menit: 15,
   });
+
+  useEffect(() => {
+    setCurrentUser(getUser() as SessionAdminUser | null);
+  }, []);
 
   const handleUnauthorized = useCallback(
     (err: unknown): boolean => {
@@ -84,10 +138,13 @@ export default function AdminSessionsPage() {
 
       try {
         const res = await api.getAdminSessions();
-        setSessions(res.data || []);
-      } catch (e: any) {
+        const data = res.data || [];
+        setSessions(data);
+        const validIdSet = new Set(data.map((item) => Number(item.id)));
+        setSelectedIds((prev) => prev.filter((id) => validIdSet.has(id)));
+      } catch (e: unknown) {
         if (handleUnauthorized(e)) return;
-        toast.error(e?.message || 'Gagal memuat daftar sesi');
+        toast.error(getErrorMessage(e, 'Gagal memuat daftar sesi'));
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -99,6 +156,17 @@ export default function AdminSessionsPage() {
   useEffect(() => {
     loadSessions(false);
   }, [loadSessions]);
+
+  useEffect(() => {
+    if (!createOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        setCreateOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [createOpen, submitting]);
 
   const stats = useMemo(() => {
     let openCount = 0;
@@ -134,10 +202,33 @@ export default function AdminSessionsPage() {
     });
   }, [sessions, search, statusFilter]);
 
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const allFilteredSelected =
+    filteredSessions.length > 0 &&
+    filteredSessions.every((s) => selectedSet.has(Number(s.id)));
+
+  const toggleSelectSession = (id: number) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleToggleSelectAllFiltered = () => {
+    const filteredIds = filteredSessions.map((s) => Number(s.id));
+    if (allFilteredSelected) {
+      const filteredIdSet = new Set(filteredIds);
+      setSelectedIds((prev) => prev.filter((id) => !filteredIdSet.has(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
+    }
+  };
+
   const handleOpenCreateModal = () => {
     setForm((prev) => ({
       ...prev,
       tanggal_kegiatan: getTodayWita(),
+      waktu_mulai: getCurrentTimeWita(),
     }));
     setCreateOpen(true);
   };
@@ -151,12 +242,15 @@ export default function AdminSessionsPage() {
 
     setSubmitting(true);
     try {
-      const res = await api.createAdminSession({
+      const res = (await api.createAdminSession({
         ...form,
         nama_kegiatan: form.nama_kegiatan.trim(),
         lokasi: form.lokasi.trim(),
-        batas_terlambat_menit: Math.max(0, Number(form.batas_terlambat_menit) || 0),
-      });
+        batas_terlambat_menit: Math.max(
+          0,
+          Number(form.batas_terlambat_menit) || 0
+        ),
+      })) as CreatedSessionResponse;
 
       toast.success('Sesi absensi baru berhasil dibuka!');
       setCreateOpen(false);
@@ -164,22 +258,44 @@ export default function AdminSessionsPage() {
         ...prev,
         nama_kegiatan: '',
         tanggal_kegiatan: getTodayWita(),
+        waktu_mulai: getCurrentTimeWita(),
       }));
 
-      const raw = res as any;
-      const createdId = raw?.data?.id ?? raw?.session?.id ?? raw?.id;
+      const createdId = res?.data?.id ?? res?.session?.id ?? res?.id;
       if (createdId) {
         router.push(`/admin/sessions/${createdId}`);
         return;
       }
 
       loadSessions(true);
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (!handleUnauthorized(err)) {
-        toast.error(err?.message || 'Gagal membuat sesi');
+        toast.error(getErrorMessage(err, 'Gagal membuat sesi'));
       }
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const confirmCloseSession = async () => {
+    if (!sessionToClose) return;
+
+    setClosing(true);
+    try {
+      await api.closeAdminSession(sessionToClose.id);
+      toast.success(`Sesi "${sessionToClose.nama_kegiatan}" berhasil ditutup`);
+      setSessions((prev) =>
+        prev.map((item) =>
+          item.id === sessionToClose.id ? { ...item, status: 'CLOSED' } : item
+        )
+      );
+      setSessionToClose(null);
+    } catch (err: unknown) {
+      if (!handleUnauthorized(err)) {
+        toast.error(getErrorMessage(err, 'Gagal menutup sesi'));
+      }
+    } finally {
+      setClosing(false);
     }
   };
 
@@ -193,13 +309,60 @@ export default function AdminSessionsPage() {
       setSessions((prev) =>
         prev.filter((item) => item.id !== sessionToDelete.id)
       );
+      setSelectedIds((prev) =>
+        prev.filter((id) => id !== Number(sessionToDelete.id))
+      );
       setSessionToDelete(null);
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (!handleUnauthorized(err)) {
-        toast.error(err?.message || 'Gagal menghapus sesi');
+        toast.error(getErrorMessage(err, 'Gagal menghapus sesi'));
       }
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const confirmBulkDeleteSessions = async () => {
+    if (selectedIds.length === 0) return;
+
+    setBulkDeleting(true);
+    const targetIds = [...selectedIds];
+    const deletedIds: number[] = [];
+    let failedCount = 0;
+
+    try {
+      for (const id of targetIds) {
+        try {
+          await api.deleteAdminSession(id);
+          deletedIds.push(id);
+        } catch (err: unknown) {
+          if (handleUnauthorized(err)) {
+            setBulkDeleteOpen(false);
+            return;
+          }
+          failedCount += 1;
+        }
+      }
+
+      if (deletedIds.length > 0) {
+        const deletedSet = new Set(deletedIds);
+        setSessions((prev) =>
+          prev.filter((item) => !deletedSet.has(Number(item.id)))
+        );
+        setSelectedIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+      }
+
+      if (failedCount === 0) {
+        toast.success(`${deletedIds.length} sesi absensi berhasil dihapus.`);
+      } else {
+        toast.warning(
+          `${deletedIds.length} sesi terhapus, ${failedCount} sesi gagal dihapus.`
+        );
+      }
+
+      setBulkDeleteOpen(false);
+    } finally {
+      setBulkDeleting(false);
     }
   };
 
@@ -207,45 +370,60 @@ export default function AdminSessionsPage() {
 
   return (
     <div className="space-y-5">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-            Sesi Absensi Kegiatan
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-red-200/75 mt-0.5">
-            Kelola jadwal latihan/kegiatan, tampilkan QR Code, dan pantau kehadiran langsung.
-          </p>
+      {/* HERO HEADER */}
+      <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#D32F2F] via-red-700 to-red-950 p-5 sm:p-6 text-white shadow-xl shadow-red-950/20 dark:shadow-black/40 ring-1 ring-white/15">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-14 -right-14 h-44 w-44 rounded-full bg-white/15 blur-2xl"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-16 -left-12 h-40 w-40 rounded-full bg-rose-400/20 blur-2xl"
+        />
+
+        <div className="relative flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 border border-white/20 text-[10px] font-bold uppercase tracking-wider text-white/95">
+              <CalendarClock className="h-3.5 w-3.5" />
+              <span>Jadwal &amp; QR Code • PMR Wira</span>
+            </div>
+            <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
+              Sesi Absensi Kegiatan
+            </h1>
+            <p className="text-xs sm:text-sm text-white/85">
+              Kelola jadwal latihan/kegiatan, tampilkan QR Code, dan pantau kehadiran langsung ({stats.openCount} aktif dari {stats.total} sesi).
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={loading || refreshing}
+              onClick={() => loadSessions(true)}
+              title="Muat ulang daftar sesi"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/12 hover:bg-white/22 active:scale-[0.98] border border-white/20 text-xs font-bold text-white disabled:opacity-50 transition"
+            >
+              <RefreshCw
+                size={14}
+                className={loading || refreshing ? 'animate-spin' : ''}
+              />
+              <span>Refresh</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenCreateModal}
+              className="inline-flex items-center justify-center gap-2 bg-white text-[#D32F2F] hover:bg-red-50 active:scale-[0.98] font-extrabold text-xs px-4 py-2.5 rounded-xl shadow-md shadow-black/15 transition"
+            >
+              <PlusCircle size={16} />
+              <span>Buat Sesi Baru</span>
+            </button>
+          </div>
         </div>
+      </section>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={loading || refreshing}
-            onClick={() => loadSessions(true)}
-            title="Muat ulang daftar sesi"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#330C0F] border border-slate-200 dark:border-red-900/60 text-xs font-bold text-slate-700 dark:text-red-100 hover:border-[#D32F2F] disabled:opacity-50 transition"
-          >
-            <RefreshCw
-              size={14}
-              className={loading || refreshing ? 'animate-spin' : ''}
-            />
-            <span>Refresh</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleOpenCreateModal}
-            className="inline-flex items-center justify-center gap-2 bg-[#D32F2F] hover:bg-red-700 text-white font-bold text-xs px-4 py-2.5 rounded-xl shadow-md shadow-red-600/20 transition"
-          >
-            <PlusCircle size={16} />
-            <span>Buat Sesi Baru</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Filter Status & Pencarian */}
-      <div className="bg-white dark:bg-[#330C0F] p-3.5 rounded-2xl border border-slate-200/80 dark:border-red-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* FILTER STATUS & PENCARIAN */}
+      <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
           {[
             { key: 'ALL' as const, label: 'Semua Sesi', count: stats.total },
@@ -261,15 +439,15 @@ export default function AdminSessionsPage() {
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition ${
                   active
                     ? 'bg-[#D32F2F] text-white shadow-xs'
-                    : 'bg-slate-50 dark:bg-red-950/60 text-slate-600 dark:text-red-200/80 hover:bg-red-50 dark:hover:bg-red-950'
+                    : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 border border-slate-200/70 dark:border-slate-800 hover:border-[#D32F2F] dark:hover:border-red-500'
                 }`}
               >
                 <span>{tab.label}</span>
                 <span
-                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono leading-none ${
                     active
                       ? 'bg-white/20 text-white'
-                      : 'bg-slate-200/80 dark:bg-red-900/70 text-slate-700 dark:text-red-200'
+                      : 'bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                   }`}
                 >
                   {tab.count}
@@ -279,41 +457,98 @@ export default function AdminSessionsPage() {
           })}
         </div>
 
-        <div className="relative w-full sm:w-64">
-          <Search
-            size={14}
-            className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-          />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari kegiatan atau lokasi..."
-            className="w-full pl-8 pr-8 py-2 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
-          />
-          {search && (
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          {isOwner && filteredSessions.length > 0 && (
             <button
               type="button"
-              onClick={() => setSearch('')}
-              aria-label="Hapus pencarian"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-red-200"
+              onClick={handleToggleSelectAllFiltered}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition shrink-0 ${
+                allFilteredSelected
+                  ? 'bg-red-50 dark:bg-red-950/60 border-[#D32F2F] dark:border-red-500 text-[#D32F2F] dark:text-red-300'
+                  : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-[#D32F2F] dark:hover:border-red-500'
+              }`}
             >
-              <X size={13} />
+              {allFilteredSelected ? (
+                <CheckSquare size={14} className="text-[#D32F2F] dark:text-red-400" />
+              ) : (
+                <Square size={14} />
+              )}
+              <span>
+                {allFilteredSelected ? 'Batal Pilih Semua' : 'Pilih Semua'}
+              </span>
             </button>
           )}
+
+          <div className="relative flex-1 sm:w-64">
+            <Search
+              size={14}
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500"
+            />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Cari kegiatan atau lokasi..."
+              className="w-full pl-8 pr-8 py-2 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 dark:focus:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] dark:focus:border-red-500 transition"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                aria-label="Hapus pencarian"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Grid Cards Sesi */}
+      {/* BILAH AKSI HAPUS SEKALIGUS (MUNCUL SAAT ADA SESI DICENTANG) */}
+      {isOwner && selectedIds.length > 0 && (
+        <div className="bg-red-50/95 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs font-extrabold text-[#D32F2F] dark:text-red-300">
+            <CheckSquare size={16} />
+            <span>{selectedIds.length} sesi dipilih untuk dihapus</span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-600 dark:text-slate-300 hover:border-[#D32F2F] transition"
+            >
+              Batal
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setBulkDeleteOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#D32F2F] hover:bg-red-700 text-white text-xs font-bold shadow-xs transition"
+            >
+              <Trash2 size={14} />
+              <span>Hapus Terpilih ({selectedIds.length})</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* GRID CARDS SESI */}
       {loading ? (
-        <div className="py-12 text-center">
-          <Loader2 className="animate-spin mx-auto text-[#D32F2F]" size={28} />
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 animate-pulse">
+          {[1, 2, 3, 4, 5, 6].map((idx) => (
+            <div
+              key={idx}
+              className="h-52 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5"
+            />
+          ))}
         </div>
       ) : filteredSessions.length === 0 ? (
-        <div className="bg-white dark:bg-[#330C0F] rounded-2xl p-10 text-center border border-slate-200 dark:border-red-900/60 text-sm text-slate-500 dark:text-red-200/70 space-y-2">
+        <div className="bg-white/95 dark:bg-slate-900/95 rounded-2xl p-10 text-center border border-slate-200/80 dark:border-slate-800 text-sm text-slate-500 dark:text-slate-400 space-y-2">
           {sessions.length === 0 ? (
             <p>
-              Belum ada sesi absensi. Klik <b>Buat Sesi Baru</b> untuk memulai.
+              Belum ada sesi absensi. Klik <b className="text-slate-800 dark:text-white">Buat Sesi Baru</b> untuk memulai.
             </p>
           ) : (
             <>
@@ -325,7 +560,7 @@ export default function AdminSessionsPage() {
                     setSearch('');
                     setStatusFilter('ALL');
                   }}
-                  className="inline-flex items-center gap-1 text-xs font-bold text-[#D32F2F] dark:text-red-300 hover:underline"
+                  className="inline-flex items-center gap-1 text-xs font-bold text-[#D32F2F] dark:text-red-400 hover:underline"
                 >
                   <RotateCcw size={12} />
                   <span>Reset Filter</span>
@@ -338,25 +573,41 @@ export default function AdminSessionsPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredSessions.map((s) => {
             const isOpen = (s.status || '').toUpperCase() === 'OPEN';
+            const isChecked = selectedSet.has(Number(s.id));
+
             return (
               <div
                 key={s.id}
-                className={`bg-white dark:bg-[#330C0F] rounded-2xl p-5 border shadow-2xs flex flex-col justify-between gap-4 transition-colors ${
-                  isOpen
-                    ? 'border-emerald-200/90 dark:border-emerald-800/60'
-                    : 'border-slate-200/80 dark:border-red-900/60'
+                className={`bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm rounded-2xl p-5 border shadow-2xs flex flex-col justify-between gap-4 transition-all ${
+                  isChecked
+                    ? 'border-[#D32F2F] dark:border-red-500 ring-2 ring-[#D32F2F]/25 bg-red-50/20 dark:bg-red-950/25'
+                    : isOpen
+                      ? 'border-emerald-200/90 dark:border-emerald-800/60'
+                      : 'border-slate-200/80 dark:border-slate-800'
                 }`}
               >
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-2.5">
-                    <span className="text-[11px] font-mono font-bold text-slate-400 dark:text-red-200/55">
-                      #{s.id}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      {isOwner && (
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleSelectSession(Number(s.id))}
+                          aria-label={`Pilih sesi ${s.nama_kegiatan}`}
+                          className="w-4 h-4 rounded border-slate-300 dark:border-slate-700 accent-[#D32F2F] cursor-pointer"
+                        />
+                      )}
+                      <span className="text-[11px] font-mono font-bold text-slate-400 dark:text-slate-500">
+                        #{s.id}
+                      </span>
+                    </div>
+
                     <span
                       className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold ${
                         isOpen
                           ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800/60'
-                          : 'bg-slate-100 text-slate-600 border border-slate-200 dark:bg-red-950/80 dark:text-red-200/75 dark:border-red-900/60'
+                          : 'bg-slate-100 text-slate-600 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
                       }`}
                     >
                       {isOpen ? '● AKTIF (OPEN)' : 'DITUTUP'}
@@ -367,47 +618,58 @@ export default function AdminSessionsPage() {
                     {s.nama_kegiatan}
                   </h2>
 
-                  <div className="mt-3 space-y-1.5 text-xs text-slate-600 dark:text-red-200/80">
+                  <div className="mt-3 space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
                     <p className="flex items-center gap-2">
-                      <Calendar size={14} className="text-[#D32F2F] shrink-0" />
+                      <Calendar size={14} className="text-[#D32F2F] dark:text-red-400 shrink-0" />
                       <span>{formatWitaDate(s.tanggal_kegiatan)}</span>
                     </p>
                     {s.waktu_mulai && (
                       <p className="flex items-center gap-2">
-                        <Clock size={14} className="text-[#D32F2F] shrink-0" />
+                        <Clock size={14} className="text-[#D32F2F] dark:text-red-400 shrink-0" />
                         <span>Mulai {s.waktu_mulai.slice(0, 5)} WITA</span>
                       </p>
                     )}
                     {s.lokasi && (
                       <p className="flex items-center gap-2">
-                        <MapPin size={14} className="text-[#D32F2F] shrink-0" />
+                        <MapPin size={14} className="text-[#D32F2F] dark:text-red-400 shrink-0" />
                         <span className="truncate">{s.lokasi}</span>
                       </p>
                     )}
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-slate-100 dark:border-red-900/40 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-red-100">
-                    <Users size={15} className="text-[#D32F2F]" />
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200">
+                    <Users size={15} className="text-[#D32F2F] dark:text-red-400" />
                     <span>{s.jumlah_hadir ?? 0} Hadir</span>
                   </div>
 
                   <div className="flex items-center gap-1.5">
                     <Link
                       href={`/admin/sessions/${s.id}`}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-50 dark:bg-red-950/80 text-[#D32F2F] dark:text-red-200 hover:bg-[#D32F2F] hover:text-white font-bold text-xs transition"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200/60 dark:border-red-900/50 text-[#D32F2F] dark:text-red-300 hover:bg-[#D32F2F] hover:text-white dark:hover:bg-[#D32F2F] dark:hover:text-white font-bold text-xs transition"
                     >
                       {isOpen ? <QrCode size={14} /> : <Eye size={14} />}
                       <span>{isOpen ? 'QR & Detail' : 'Lihat Rekap'}</span>
                     </Link>
+
+                    {isOpen && (
+                      <button
+                        type="button"
+                        onClick={() => setSessionToClose(s)}
+                        title="Tutup Sesi Absensi"
+                        className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 hover:bg-amber-600 hover:text-white transition"
+                      >
+                        <Lock size={14} />
+                      </button>
+                    )}
 
                     {isOwner && (
                       <button
                         type="button"
                         onClick={() => setSessionToDelete(s)}
                         title="Hapus Sesi (Khusus Owner)"
-                        className="p-2 rounded-xl bg-red-100/80 dark:bg-red-950 text-[#D32F2F] dark:text-red-300 hover:bg-[#D32F2F] hover:text-white transition"
+                        className="p-2 rounded-xl bg-red-50 dark:bg-red-950/70 text-[#D32F2F] dark:text-red-300 hover:bg-[#D32F2F] hover:text-white transition"
                       >
                         <Trash2 size={14} />
                       </button>
@@ -420,13 +682,41 @@ export default function AdminSessionsPage() {
         </div>
       )}
 
-      {/* Modal Konfirmasi Hapus Sesi */}
+      {/* Modal Konfirmasi Hapus Sekaligus */}
+      <ConfirmModal
+        open={bulkDeleteOpen}
+        title={`Hapus ${selectedIds.length} Sesi Sekaligus?`}
+        detailBadge={`${selectedIds.length} sesi absensi terpilih`}
+        description="Tindakan ini tidak dapat dibatalkan. Seluruh riwayat kehadiran anggota dan token QR yang terhubung dengan semua sesi terpilih akan terhapus permanen."
+        confirmText={`Ya, Hapus ${selectedIds.length} Sesi`}
+        loading={bulkDeleting}
+        onConfirm={confirmBulkDeleteSessions}
+        onClose={() => !bulkDeleting && setBulkDeleteOpen(false)}
+      />
+
+      {/* Modal Konfirmasi Tutup Sesi */}
+      <ConfirmModal
+        open={Boolean(sessionToClose)}
+        title="Tutup Sesi Absensi Sekarang?"
+        detailBadge={
+          sessionToClose
+            ? `#${sessionToClose.id} • ${sessionToClose.nama_kegiatan}`
+            : undefined
+        }
+        description="Setelah sesi ditutup, token QR akan dinonaktifkan dan anggota tidak dapat melakukan scan absensi lagi pada kegiatan ini."
+        confirmText="Ya, Tutup Sesi"
+        loading={closing}
+        onConfirm={confirmCloseSession}
+        onClose={() => setSessionToClose(null)}
+      />
+
+      {/* Modal Konfirmasi Hapus Sesi Tunggal */}
       <ConfirmModal
         open={Boolean(sessionToDelete)}
         title="Hapus Sesi Absensi Permanen?"
         detailBadge={
           sessionToDelete
-            ? `#${sessionToDelete.id} • ${sessionToDelete.nama_kegiatan} (${sessionToDelete.tanggal_kegiatan})`
+            ? `#${sessionToDelete.id} • ${sessionToDelete.nama_kegiatan} (${formatWitaDate(sessionToDelete.tanggal_kegiatan)})`
             : undefined
         }
         description="Tindakan ini tidak dapat dibatalkan. Seluruh riwayat kehadiran anggota dan token QR yang terhubung dengan sesi ini akan ikut terhapus permanen."
@@ -440,10 +730,10 @@ export default function AdminSessionsPage() {
       {createOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div
-            className="fixed inset-0 bg-black/55 backdrop-blur-xs"
+            className="fixed inset-0 bg-slate-950/65 backdrop-blur-xs"
             onClick={() => !submitting && setCreateOpen(false)}
           />
-          <div className="relative z-10 w-full sm:max-w-md bg-white dark:bg-[#330C0F] rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-red-900/60 overflow-hidden">
+          <div className="relative z-10 w-full sm:max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
             <div className="bg-gradient-to-r from-[#D32F2F] to-red-800 px-5 py-4 text-white flex items-center justify-between">
               <h2 className="font-extrabold text-base">Buat Sesi Absensi Baru</h2>
               <button
@@ -451,7 +741,7 @@ export default function AdminSessionsPage() {
                 disabled={submitting}
                 onClick={() => setCreateOpen(false)}
                 aria-label="Tutup modal"
-                className="p-1.5 rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-50"
+                className="p-1.5 rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-50 transition"
               >
                 <X size={18} />
               </button>
@@ -459,10 +749,14 @@ export default function AdminSessionsPage() {
 
             <form onSubmit={handleCreate} className="p-5 space-y-3.5">
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-red-100 mb-1">
+                <label
+                  htmlFor="session-name-input"
+                  className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1"
+                >
                   Nama Kegiatan *
                 </label>
                 <input
+                  id="session-name-input"
                   type="text"
                   required
                   value={form.nama_kegiatan}
@@ -470,64 +764,94 @@ export default function AdminSessionsPage() {
                     setForm({ ...form, nama_kegiatan: e.target.value })
                   }
                   placeholder="Contoh: Latihan Rutin Pertolongan Pertama"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 dark:focus:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] dark:focus:border-red-500 transition"
                   autoFocus
                 />
+                <div className="flex flex-wrap gap-1.5 mt-2">
+                  {QUICK_ACTIVITY_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() =>
+                        setForm((prev) => ({ ...prev, nama_kegiatan: preset }))
+                      }
+                      className="px-2 py-0.5 rounded-md bg-red-50/80 dark:bg-red-950/60 border border-red-200/70 dark:border-red-900/50 text-[10px] font-semibold text-[#D32F2F] dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950 transition"
+                    >
+                      + {preset}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-red-100 mb-1">
+                  <label
+                    htmlFor="session-date-input"
+                    className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1"
+                  >
                     Tanggal *
                   </label>
                   <input
+                    id="session-date-input"
                     type="date"
                     required
                     value={form.tanggal_kegiatan}
                     onChange={(e) =>
                       setForm({ ...form, tanggal_kegiatan: e.target.value })
                     }
-                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 dark:focus:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] dark:focus:border-red-500 transition"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-red-100 mb-1">
+                  <label
+                    htmlFor="session-time-input"
+                    className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1"
+                  >
                     Jam Mulai (WITA) *
                   </label>
                   <input
+                    id="session-time-input"
                     type="time"
                     required
                     value={form.waktu_mulai}
                     onChange={(e) =>
                       setForm({ ...form, waktu_mulai: e.target.value })
                     }
-                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 dark:focus:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] dark:focus:border-red-500 transition"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-bold text-slate-700 dark:text-red-100 mb-1">
+                  <label
+                    htmlFor="session-location-input"
+                    className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1"
+                  >
                     Lokasi
                   </label>
                   <input
+                    id="session-location-input"
                     type="text"
                     value={form.lokasi}
                     onChange={(e) =>
                       setForm({ ...form, lokasi: e.target.value })
                     }
                     placeholder="Lapangan SMKN 1 Pringgabaya"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 dark:focus:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] dark:focus:border-red-500 transition"
                   />
                 </div>
 
                 <div>
-                  <label className="flex items-center gap-1 text-xs font-bold text-slate-700 dark:text-red-100 mb-1">
-                    <Timer size={12} className="text-[#D32F2F]" />
+                  <label
+                    htmlFor="session-late-input"
+                    className="flex items-center gap-1 text-xs font-bold text-slate-700 dark:text-slate-200 mb-1"
+                  >
+                    <Timer size={12} className="text-[#D32F2F] dark:text-red-400" />
                     <span>Toleransi (Mnt)</span>
                   </label>
                   <input
+                    id="session-late-input"
                     type="number"
                     min={0}
                     max={180}
@@ -538,7 +862,7 @@ export default function AdminSessionsPage() {
                         batas_terlambat_menit: Number(e.target.value),
                       })
                     }
-                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 dark:focus:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] dark:focus:border-red-500 transition"
                   />
                 </div>
               </div>
@@ -548,7 +872,7 @@ export default function AdminSessionsPage() {
                   type="button"
                   disabled={submitting}
                   onClick={() => setCreateOpen(false)}
-                  className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-500 dark:text-red-200/70 hover:bg-slate-100 dark:hover:bg-red-950 transition"
+                  className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
                 >
                   Batal
                 </button>

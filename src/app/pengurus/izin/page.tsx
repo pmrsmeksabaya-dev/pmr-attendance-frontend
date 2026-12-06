@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useMemo, useCallback } from 'react';
+import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import {
   ClipboardCheck,
   CheckCircle2,
@@ -15,6 +15,13 @@ import {
   Phone,
   Filter,
   X,
+  RotateCcw,
+  FileWarning,
+  FileCheck2,
+  Eye,
+  FileText,
+  Image as ImageIcon,
+  Download,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -49,6 +56,14 @@ export interface PengurusIzinItem {
   member?: IzinMemberInfo | null;
   members?: IzinMemberInfo | null;
   reviewer?: IzinReviewerInfo | null;
+}
+
+interface PreviewAttachmentState {
+  url: string;
+  memberName: string;
+  jenis: string;
+  tanggal: string;
+  isPdf: boolean;
 }
 
 type StatusFilter = 'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED';
@@ -122,6 +137,26 @@ function getStoredToken(): string {
   return '';
 }
 
+function formatWhatsAppNumber(raw?: string | null): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+  if (digits.startsWith('8')) return `62${digits}`;
+  return digits;
+}
+
+function getSafeAttachmentUrl(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return null;
+}
+
+function isPdfAttachment(url: string): boolean {
+  const cleanPath = url.split('?')[0].toLowerCase();
+  return cleanPath.endsWith('.pdf');
+}
+
 function formatTanggalIndonesia(dateStr?: string | null): string {
   if (!dateStr) return '-';
   const clean = String(dateStr).slice(0, 10);
@@ -179,7 +214,15 @@ export default function PengurusIzinPage() {
   const [jenisFilter, setJenisFilter] = useState<JenisFilter>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [notesById, setNotesById] = useState<Record<number, string>>({});
-  const [submittingId, setSubmittingId] = useState<number | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<PreviewAttachmentState | null>(
+    null
+  );
+  const [verifyingAction, setVerifyingAction] = useState<{
+    id: number;
+    action: 'APPROVED' | 'REJECTED';
+  } | null>(null);
+
+  const noteInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
 
   const fetchIzinList = useCallback(async (isManualRefresh = false) => {
     try {
@@ -219,14 +262,19 @@ export default function PengurusIzinPage() {
       setNotesById((prev) => {
         const next = { ...prev };
         for (const item of list) {
-          if (next[item.id] === undefined && item.catatan_pengurus) {
-            next[item.id] = item.catatan_pengurus;
+          const existingNote = item.catatan_pengurus ?? item.review_note;
+          if (next[item.id] === undefined && existingNote) {
+            next[item.id] = existingNote;
           }
         }
         return next;
       });
-    } catch (err: any) {
-      toast.error(err?.message || 'Gagal memuat data pengajuan izin.');
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Gagal memuat data pengajuan izin.';
+      toast.error(message);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -236,6 +284,15 @@ export default function PengurusIzinPage() {
   useEffect(() => {
     fetchIzinList();
   }, [fetchIzinList]);
+
+  useEffect(() => {
+    if (!previewDoc) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewDoc(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [previewDoc]);
 
   const counts = useMemo(() => {
     const summary = { ALL: items.length, PENDING: 0, APPROVED: 0, REJECTED: 0 };
@@ -277,14 +334,49 @@ export default function PengurusIzinPage() {
     });
   }, [items, statusFilter, jenisFilter, searchQuery]);
 
+  const hasActiveFilter =
+    statusFilter !== 'ALL' ||
+    jenisFilter !== 'ALL' ||
+    searchQuery.trim().length > 0;
+
+  const resetFilters = () => {
+    setStatusFilter('ALL');
+    setJenisFilter('ALL');
+    setSearchQuery('');
+  };
+
   const handleVerify = async (
     item: PengurusIzinItem,
     nextStatus: 'APPROVED' | 'REJECTED'
   ) => {
+    const catatan = (notesById[item.id] || '').trim();
+    const safeBuktiUrl = getSafeAttachmentUrl(item.bukti_url);
+
+    // Wajib ada dokumentasi untuk menyetujui izin
+    if (nextStatus === 'APPROVED' && !safeBuktiUrl) {
+      toast.error(
+        'Pengajuan tidak dapat disetujui karena tidak melampirkan dokumentasi izin. Silakan tolak agar anggota mengunggah bukti.'
+      );
+      if (!catatan) {
+        setNotesById((prev) => ({
+          ...prev,
+          [item.id]:
+            'Wajib melampirkan dokumentasi izin (surat dokter/keterangan orang tua/bukti bepergian).',
+        }));
+      }
+      noteInputRefs.current[item.id]?.focus();
+      return;
+    }
+
+    if (nextStatus === 'REJECTED' && !catatan) {
+      toast.error('Isi alasan penolakan pada kolom catatan terlebih dahulu.');
+      noteInputRefs.current[item.id]?.focus();
+      return;
+    }
+
     try {
-      setSubmittingId(item.id);
+      setVerifyingAction({ id: item.id, action: nextStatus });
       const token = getStoredToken();
-      const catatan = (notesById[item.id] || '').trim();
 
       const res = await fetch(`${API_BASE_URL}/api/pengurus/izin/${item.id}`, {
         method: 'PATCH',
@@ -326,7 +418,9 @@ export default function PengurusIzinPage() {
           row.id === item.id
             ? {
                 ...row,
-                ...(updatedRow && typeof updatedRow === 'object' ? updatedRow : {}),
+                ...(updatedRow && typeof updatedRow === 'object'
+                  ? updatedRow
+                  : {}),
                 status: nextStatus,
                 catatan_pengurus: catatan || null,
                 reviewed_at: updatedRow?.reviewed_at || new Date().toISOString(),
@@ -334,16 +428,20 @@ export default function PengurusIzinPage() {
             : row
         )
       );
-    } catch (err: any) {
-      toast.error(err?.message || 'Terjadi kesalahan saat verifikasi izin.');
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Terjadi kesalahan saat verifikasi izin.';
+      toast.error(message);
     } finally {
-      setSubmittingId(null);
+      setVerifyingAction(null);
     }
   };
 
   return (
     <div className="space-y-6">
-      {/* Header Banner — Gradasi Merah PMR senada dengan Kartu Kas */}
+      {/* Header Banner */}
       <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-[#D32F2F] via-[#B71C1C] to-[#8E1C1C] p-5 sm:p-6 text-white shadow-lg shadow-red-900/15 border border-red-400/25">
         <div
           aria-hidden="true"
@@ -362,7 +460,7 @@ export default function PengurusIzinPage() {
                 Verifikasi Izin &amp; Sakit Anggota
               </h1>
               <p className="text-xs text-red-50/90 mt-1">
-                Persetujuan izin otomatis memperbarui status kehadiran anggota pada sesi kegiatan tanggal terkait.
+                Setiap pengajuan wajib melampirkan dokumentasi pendukung (surat dokter, keterangan orang tua, atau bukti perjalanan) sebelum disetujui.
               </p>
             </div>
           </div>
@@ -370,7 +468,7 @@ export default function PengurusIzinPage() {
           <button
             type="button"
             onClick={() => fetchIzinList(true)}
-            disabled={refreshing}
+            disabled={refreshing || loading}
             className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-xs font-bold text-white transition shrink-0 self-start sm:self-center disabled:opacity-60"
           >
             <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
@@ -379,7 +477,7 @@ export default function PengurusIzinPage() {
         </div>
       </div>
 
-      {/* Kartu Ringkasan Status (Tanpa warna hitam) */}
+      {/* Kartu Ringkasan Status */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <button
           type="button"
@@ -519,6 +617,16 @@ export default function PengurusIzinPage() {
               ? 'Belum ada anggota yang mengirimkan pengajuan izin atau sakit.'
               : 'Tidak ditemukan pengajuan yang sesuai dengan filter atau kata kunci pencarian.'}
           </p>
+          {hasActiveFilter && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/80 text-xs font-bold text-[#D32F2F] dark:text-red-300 hover:bg-red-100 transition"
+            >
+              <RotateCcw size={13} />
+              <span>Reset Filter</span>
+            </button>
+          )}
         </div>
       ) : (
         <div className="space-y-3.5">
@@ -531,11 +639,21 @@ export default function PengurusIzinPage() {
             const targetDate = item.tanggal_izin || item.tanggal;
             const reasonText = item.alasan || item.keterangan || '-';
             const isPending = upperStatus === 'PENDING';
-            const isBusy = submittingId === item.id;
-            const waClean = String(member?.nomor_whatsapp || '').replace(
-              /\D/g,
-              ''
-            );
+            const isApproving =
+              verifyingAction?.id === item.id &&
+              verifyingAction.action === 'APPROVED';
+            const isRejecting =
+              verifyingAction?.id === item.id &&
+              verifyingAction.action === 'REJECTED';
+            const isBusy = isApproving || isRejecting;
+            const waNormalized = formatWhatsAppNumber(member?.nomor_whatsapp);
+            const safeBuktiUrl = getSafeAttachmentUrl(item.bukti_url);
+            const hasDocumentation = Boolean(safeBuktiUrl);
+            const docIsPdf = safeBuktiUrl ? isPdfAttachment(safeBuktiUrl) : false;
+            const finalReviewerNote =
+              item.catatan_pengurus || item.review_note || '';
+            const memberDisplayName =
+              member?.nama || `Anggota #${item.member_id}`;
 
             return (
               <div
@@ -547,7 +665,7 @@ export default function PengurusIzinPage() {
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white">
-                        {member?.nama || `Anggota #${item.member_id}`}
+                        {memberDisplayName}
                       </h3>
                       <span
                         className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
@@ -558,6 +676,18 @@ export default function PengurusIzinPage() {
                       >
                         {upperJenis}
                       </span>
+
+                      {hasDocumentation ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800/60">
+                          <FileCheck2 size={11} />
+                          <span>Dokumentasi Ada</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/60">
+                          <FileWarning size={11} />
+                          <span>Tanpa Dokumentasi</span>
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-red-200/75 mt-1">
@@ -578,9 +708,9 @@ export default function PengurusIzinPage() {
                   </div>
 
                   <div className="flex items-center gap-2 self-start">
-                    {waClean.length >= 10 && (
+                    {waNormalized.length >= 10 && (
                       <a
-                        href={`https://wa.me/${waClean}`}
+                        href={`https://wa.me/${waNormalized}`}
                         target="_blank"
                         rel="noopener noreferrer"
                         title="Hubungi via WhatsApp"
@@ -599,7 +729,7 @@ export default function PengurusIzinPage() {
                 </div>
 
                 {/* Kotak Alasan & Lampiran */}
-                <div className="rounded-xl bg-red-50/40 dark:bg-red-950/45 border border-red-100/80 dark:border-red-900/50 p-3 text-xs space-y-1.5">
+                <div className="rounded-xl bg-red-50/40 dark:bg-red-950/45 border border-red-100/80 dark:border-red-900/50 p-3 text-xs space-y-2.5">
                   <p className="text-slate-700 dark:text-red-100/90 leading-relaxed">
                     <span className="font-bold text-slate-900 dark:text-white">
                       Alasan:
@@ -607,21 +737,57 @@ export default function PengurusIzinPage() {
                     {reasonText}
                   </p>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 dark:text-red-200/60 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 dark:text-red-200/60 pt-2 border-t border-red-100/70 dark:border-red-900/40">
                     <span>
                       Diajukan: {formatWaktuPengajuan(item.created_at) || '-'}
                     </span>
 
-                    {item.bukti_url && (
-                      <a
-                        href={item.bukti_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 font-bold text-[#D32F2F] dark:text-red-300 hover:underline"
-                      >
-                        <ExternalLink size={12} />
-                        <span>Lihat Bukti Lampiran</span>
-                      </a>
+                    {safeBuktiUrl ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewDoc({
+                              url: safeBuktiUrl,
+                              memberName: memberDisplayName,
+                              jenis: upperJenis,
+                              tanggal: formatTanggalIndonesia(targetDate),
+                              isPdf: docIsPdf,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#D32F2F] text-white font-bold hover:bg-red-700 transition"
+                        >
+                          <Eye size={12} />
+                          <span>
+                            {docIsPdf
+                              ? 'Pratinjau PDF'
+                              : 'Pratinjau Dokumentasi'}
+                          </span>
+                        </button>
+
+                        <a
+                          href={safeBuktiUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Buka di tab baru"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-red-950 text-slate-700 dark:text-red-200 border border-slate-200 dark:border-red-800/70 font-semibold hover:bg-slate-50 dark:hover:bg-red-900/60 transition"
+                        >
+                          {docIsPdf ? (
+                            <FileText size={12} className="text-[#D32F2F]" />
+                          ) : (
+                            <ImageIcon size={12} className="text-[#D32F2F]" />
+                          )}
+                          <span>Tab Baru</span>
+                          <ExternalLink size={11} />
+                        </a>
+                      </div>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 font-bold text-rose-600 dark:text-rose-300">
+                        <FileWarning size={12} />
+                        <span>
+                          Tidak ada dokumentasi terlampir (wajib dilampirkan)
+                        </span>
+                      </span>
                     )}
                   </div>
                 </div>
@@ -635,7 +801,11 @@ export default function PengurusIzinPage() {
                         className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
                       />
                       <input
+                        ref={(el) => {
+                          noteInputRefs.current[item.id] = el;
+                        }}
                         type="text"
+                        disabled={isBusy}
                         value={notesById[item.id] ?? ''}
                         onChange={(e) =>
                           setNotesById((prev) => ({
@@ -643,20 +813,29 @@ export default function PengurusIzinPage() {
                             [item.id]: e.target.value,
                           }))
                         }
-                        placeholder="Catatan pengurus (opsional, misal: Semoga lekas sembuh)..."
-                        className="w-full pl-9 pr-3 py-2 rounded-xl text-xs bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/60 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+                        placeholder={
+                          hasDocumentation
+                            ? 'Catatan pengurus (wajib jika ditolak, opsional jika disetujui)...'
+                            : 'Wajib tolak dengan catatan agar anggota melampirkan bukti dokumentasi...'
+                        }
+                        className="w-full pl-9 pr-3 py-2 rounded-xl text-xs bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/60 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F] disabled:opacity-60"
                       />
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        disabled={isBusy}
+                        disabled={isBusy || !hasDocumentation}
+                        title={
+                          hasDocumentation
+                            ? 'Setujui pengajuan izin'
+                            : 'Tidak dapat disetujui tanpa dokumentasi izin'
+                        }
                         onClick={() => handleVerify(item, 'APPROVED')}
-                        className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition disabled:opacity-50"
+                        className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition disabled:opacity-45 disabled:cursor-not-allowed"
                       >
                         <CheckCircle2 size={14} />
-                        <span>{isBusy ? 'Menyimpan...' : 'Setujui'}</span>
+                        <span>{isApproving ? 'Menyimpan...' : 'Setujui'}</span>
                       </button>
 
                       <button
@@ -666,7 +845,7 @@ export default function PengurusIzinPage() {
                         className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-xs transition disabled:opacity-50"
                       >
                         <XCircle size={14} />
-                        <span>Tolak</span>
+                        <span>{isRejecting ? 'Menolak...' : 'Tolak'}</span>
                       </button>
                     </div>
                   </div>
@@ -685,9 +864,9 @@ export default function PengurusIzinPage() {
                       </span>
                     </span>
 
-                    {item.catatan_pengurus && (
+                    {finalReviewerNote && (
                       <span className="italic text-slate-600 dark:text-red-200/80">
-                        Catatan: &ldquo;{item.catatan_pengurus}&rdquo;
+                        Catatan: &ldquo;{finalReviewerNote}&rdquo;
                       </span>
                     )}
                   </div>
@@ -695,6 +874,82 @@ export default function PengurusIzinPage() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Modal Pratinjau Dokumentasi Izin */}
+      {previewDoc && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Pratinjau Dokumentasi Izin"
+          onClick={() => setPreviewDoc(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-3 sm:p-6"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-[#2A090C] border border-slate-200 dark:border-red-900/70 shadow-2xl overflow-hidden"
+          >
+            {/* Header Modal */}
+            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 dark:border-red-900/60 bg-slate-50 dark:bg-red-950/70">
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                  Dokumentasi {previewDoc.jenis} — {previewDoc.memberName}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-red-200/75">
+                  Tanggal Izin: {previewDoc.tanggal}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <a
+                  href={previewDoc.url}
+                  download
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-white dark:bg-red-900/60 text-slate-700 dark:text-red-100 border border-slate-200 dark:border-red-800/70 hover:bg-slate-100 transition"
+                >
+                  <Download size={13} />
+                  <span className="hidden sm:inline">Unduh</span>
+                </a>
+                <a
+                  href={previewDoc.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[#D32F2F] text-white hover:bg-red-700 transition"
+                >
+                  <ExternalLink size={13} />
+                  <span className="hidden sm:inline">Tab Baru</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewDoc(null)}
+                  aria-label="Tutup pratinjau"
+                  className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-red-200 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-red-900/70 transition"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            {/* Konten Pratinjau */}
+            <div className="flex-1 overflow-auto bg-slate-900/95 flex items-center justify-center p-3 min-h-[320px]">
+              {previewDoc.isPdf ? (
+                <iframe
+                  src={previewDoc.url}
+                  title={`Dokumentasi PDF ${previewDoc.memberName}`}
+                  className="w-full h-[70vh] rounded-lg bg-white"
+                />
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={previewDoc.url}
+                  alt={`Dokumentasi izin ${previewDoc.memberName}`}
+                  className="max-h-[72vh] w-auto object-contain rounded-lg shadow-lg"
+                />
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

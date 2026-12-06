@@ -12,6 +12,7 @@ import {
   Calendar,
   Activity,
   X,
+  RefreshCw,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiFetch } from '@/lib/api';
@@ -29,25 +30,92 @@ interface UksLogItem {
   petugas?: { nama: string; jabatan?: string } | null;
 }
 
+const QUICK_UKS_PRESETS = [
+  {
+    label: 'Pusing / Sakit Kepala',
+    keluhan: 'Pusing / sakit kepala',
+    tindakan: 'Istirahat berbaring di ruang UKS, cek suhu & tekanan darah',
+    obat: 'Paracetamol 500mg + teh hangat',
+  },
+  {
+    label: 'Nyeri Haid',
+    keluhan: 'Nyeri haid / kram perut',
+    tindakan: 'Istirahat berbaring & kompres hangat pada perut',
+    obat: 'Kompres hangat + minuman hangat',
+  },
+  {
+    label: 'Mual / Maag',
+    keluhan: 'Mual / nyeri ulu hati (maag)',
+    tindakan: 'Istirahat duduk/berbaring, anjurkan makan ringan',
+    obat: 'Antasida / Promag + air hangat',
+  },
+  {
+    label: 'Luka Lecet',
+    keluhan: 'Luka lecet / tergores',
+    tindakan: 'Pembersihan luka dengan NaCl/air bersih, oles antiseptik & tutup kasa',
+    obat: 'Povidone Iodine, Kasa Steril, Plester',
+  },
+  {
+    label: 'Pingsan / Lemas',
+    keluhan: 'Pingsan / lemas saat upacara',
+    tindakan: 'Evakuasi ke UKS, posisi syok (kaki ditinggikan), longgarkan pakaian',
+    obat: 'Minyak kayu putih + teh manis hangat',
+  },
+];
+
+function getTodayWitaDate(): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Makassar',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+function getNowWitaTime(): string {
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Makassar',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date());
+  } catch {
+    return new Date().toTimeString().slice(0, 5);
+  }
+}
+
+function formatTanggalUks(dateStr?: string | null): string {
+  if (!dateStr) return '-';
+  const clean = String(dateStr).slice(0, 10);
+  const parsed = new Date(`${clean}T00:00:00+08:00`);
+  if (Number.isNaN(parsed.getTime())) return clean;
+
+  return new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Makassar',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(parsed);
+}
+
 export default function PengurusUksPage() {
   const [logs, setLogs] = useState<UksLogItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   // Filter & Pencarian
   const [filterBulan, setFilterBulan] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Form Tambah Log UKS
-  const nowTime = () =>
-    new Date().toLocaleTimeString('en-GB', {
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-
   const [form, setForm] = useState({
-    tanggal: new Date().toISOString().slice(0, 10),
-    waktu: nowTime(),
+    tanggal: getTodayWitaDate(),
+    waktu: getNowWitaTime(),
     nama_pasien: '',
     kelas_pasien: '',
     keluhan: '',
@@ -68,8 +136,10 @@ export default function PengurusUksPage() {
   });
   const [updating, setUpdating] = useState(false);
 
-  const loadLogs = async () => {
-    setLoading(true);
+  const loadLogs = async (isManual = false) => {
+    if (isManual) setRefreshing(true);
+    else setLoading(true);
+
     try {
       const res = await apiFetch<{ data: UksLogItem[] }>('/api/pengurus/uks');
       setLogs(res.data || []);
@@ -77,6 +147,7 @@ export default function PengurusUksPage() {
       toast.error(e.message || 'Gagal memuat catatan pelayanan UKS.');
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -84,8 +155,18 @@ export default function PengurusUksPage() {
     loadLogs();
   }, []);
 
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && editingLog && !updating) {
+        setEditingLog(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [editingLog, updating]);
+
   const summary = useMemo(() => {
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getTodayWitaDate();
     const monthStr = todayStr.slice(0, 7);
     const hariIni = logs.filter((l) => l.tanggal?.startsWith(todayStr)).length;
     const bulanIni = logs.filter((l) => l.tanggal?.startsWith(monthStr)).length;
@@ -108,15 +189,29 @@ export default function PengurusUksPage() {
     });
   }, [logs, filterBulan, searchQuery]);
 
+  const applyPreset = (preset: (typeof QUICK_UKS_PRESETS)[number]) => {
+    setForm((prev) => ({
+      ...prev,
+      keluhan: preset.keluhan,
+      tindakan: preset.tindakan,
+      obat_diberikan: preset.obat,
+    }));
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!form.nama_pasien.trim() || !form.keluhan.trim() || !form.tindakan.trim()) {
+      toast.error('Nama pasien, keluhan, dan tindakan wajib diisi.');
+      return;
+    }
+
     setSubmitting(true);
     try {
       await apiFetch<{ data: UksLogItem }>('/api/pengurus/uks', {
         method: 'POST',
         body: JSON.stringify({
           tanggal: form.tanggal,
-          waktu: form.waktu || nowTime(),
+          waktu: form.waktu || getNowWitaTime(),
           nama_pasien: form.nama_pasien.trim(),
           kelas_pasien: form.kelas_pasien.trim(),
           keluhan: form.keluhan.trim(),
@@ -126,8 +221,8 @@ export default function PengurusUksPage() {
       });
       toast.success('Catatan pelayanan UKS disimpan.');
       setForm({
-        tanggal: new Date().toISOString().slice(0, 10),
-        waktu: nowTime(),
+        tanggal: getTodayWitaDate(),
+        waktu: getNowWitaTime(),
         nama_pasien: '',
         kelas_pasien: '',
         keluhan: '',
@@ -145,7 +240,7 @@ export default function PengurusUksPage() {
   const openEditModal = (log: UksLogItem) => {
     setEditingLog(log);
     setEditForm({
-      tanggal: log.tanggal?.slice(0, 10) || new Date().toISOString().slice(0, 10),
+      tanggal: log.tanggal?.slice(0, 10) || getTodayWitaDate(),
       waktu: log.waktu ? log.waktu.slice(0, 5) : '',
       nama_pasien: log.nama_pasien,
       kelas_pasien: log.kelas_pasien || '',
@@ -235,14 +330,26 @@ export default function PengurusUksPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExportExcel}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-red-900/60 bg-white dark:bg-[#330C0F] hover:bg-red-50 dark:hover:bg-red-950/70 text-xs font-bold shadow-sm transition self-start sm:self-auto"
-        >
-          <Download size={15} className="text-[#D32F2F]" />
-          <span>Ekspor Excel (.xlsx)</span>
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => loadLogs(true)}
+            disabled={refreshing || loading}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-red-900/60 bg-white dark:bg-[#330C0F] hover:bg-red-50 dark:hover:bg-red-950/70 text-xs font-bold shadow-sm transition disabled:opacity-50"
+          >
+            <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
+            <span>Segarkan</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-red-900/60 bg-white dark:bg-[#330C0F] hover:bg-red-50 dark:hover:bg-red-950/70 text-xs font-bold shadow-sm transition"
+          >
+            <Download size={15} className="text-[#D32F2F]" />
+            <span>Ekspor Excel (.xlsx)</span>
+          </button>
+        </div>
       </div>
 
       {/* Ringkasan Statistik Pasien */}
@@ -284,91 +391,127 @@ export default function PengurusUksPage() {
       {/* Form Input Pelayanan UKS */}
       <form
         onSubmit={handleSubmit}
-        className="bg-white dark:bg-[#330C0F] p-5 rounded-2xl border border-slate-200/80 dark:border-red-900/60 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs items-end"
+        className="bg-white dark:bg-[#330C0F] p-5 rounded-2xl border border-slate-200/80 dark:border-red-900/60 space-y-3 text-xs"
       >
-        <div>
-          <label className="font-bold block mb-1">Tanggal</label>
-          <input
-            type="date"
-            required
-            value={form.tanggal}
-            onChange={(e) => setForm({ ...form, tanggal: e.target.value })}
-            className="w-full px-3 py-2.5 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
-          />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="font-extrabold text-sm text-[#D32F2F] dark:text-red-200">
+            + Catat Pelayanan Pasien UKS Baru
+          </p>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-semibold text-slate-400">
+              Isi cepat:
+            </span>
+            {QUICK_UKS_PRESETS.map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                disabled={submitting}
+                onClick={() => applyPreset(preset)}
+                className="px-2.5 py-1 rounded-lg bg-red-50/80 dark:bg-red-950/70 text-[#D32F2F] dark:text-red-200 text-[11px] font-bold hover:bg-red-100 dark:hover:bg-red-900 transition disabled:opacity-50"
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
         </div>
-        <div>
-          <label className="font-bold block mb-1">Waktu</label>
-          <input
-            type="time"
-            required
-            value={form.waktu}
-            onChange={(e) => setForm({ ...form, waktu: e.target.value })}
-            className="w-full px-3 py-2.5 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
-          />
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+          <div>
+            <label className="font-bold block mb-1">Tanggal</label>
+            <input
+              type="date"
+              required
+              disabled={submitting}
+              value={form.tanggal}
+              onChange={(e) => setForm({ ...form, tanggal: e.target.value })}
+              className="w-full px-3 py-2.5 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
+            />
+          </div>
+          <div>
+            <label className="font-bold block mb-1">Waktu (WITA)</label>
+            <input
+              type="time"
+              required
+              disabled={submitting}
+              value={form.waktu}
+              onChange={(e) => setForm({ ...form, waktu: e.target.value })}
+              className="w-full px-3 py-2.5 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
+            />
+          </div>
+          <div>
+            <label className="font-bold block mb-1">Nama Siswa / Pasien</label>
+            <input
+              required
+              disabled={submitting}
+              placeholder="Nama lengkap pasien"
+              value={form.nama_pasien}
+              onChange={(e) =>
+                setForm({ ...form, nama_pasien: e.target.value })
+              }
+              className="w-full px-3 py-2.5 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
+            />
+          </div>
+          <div>
+            <label className="font-bold block mb-1">Kelas</label>
+            <input
+              required
+              disabled={submitting}
+              placeholder="Misal: XI TJKT 1"
+              value={form.kelas_pasien}
+              onChange={(e) =>
+                setForm({ ...form, kelas_pasien: e.target.value })
+              }
+              className="w-full px-3 py-2.5 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
+            />
+          </div>
+          <div>
+            <label className="font-bold block mb-1">Keluhan</label>
+            <input
+              required
+              disabled={submitting}
+              placeholder="Misal: Pusing, Luka lecet"
+              value={form.keluhan}
+              onChange={(e) => setForm({ ...form, keluhan: e.target.value })}
+              className="w-full px-3 py-2.5 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
+            />
+          </div>
+          <div>
+            <label className="font-bold block mb-1">Tindakan Pertolongan</label>
+            <input
+              required
+              disabled={submitting}
+              placeholder="Misal: Istirahat, bersihkan luka"
+              value={form.tindakan}
+              onChange={(e) => setForm({ ...form, tindakan: e.target.value })}
+              className="w-full px-3 py-2.5 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
+            />
+          </div>
+          <div>
+            <label className="font-bold block mb-1">Obat / Alat P3K</label>
+            <input
+              disabled={submitting}
+              placeholder="Opsional (misal: Paracetamol, Kasa)"
+              value={form.obat_diberikan}
+              onChange={(e) =>
+                setForm({ ...form, obat_diberikan: e.target.value })
+              }
+              className="w-full px-3 py-2.5 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="py-2.5 px-4 rounded-xl bg-[#D32F2F] hover:bg-red-700 text-white font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition"
+          >
+            {submitting ? (
+              <Loader2 size={15} className="animate-spin" />
+            ) : (
+              <Plus size={15} />
+            )}
+            <span>{submitting ? 'Menyimpan...' : 'Simpan Log UKS'}</span>
+          </button>
         </div>
-        <div>
-          <label className="font-bold block mb-1">Nama Siswa / Pasien</label>
-          <input
-            required
-            placeholder="Nama lengkap pasien"
-            value={form.nama_pasien}
-            onChange={(e) => setForm({ ...form, nama_pasien: e.target.value })}
-            className="w-full px-3 py-2.5 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
-          />
-        </div>
-        <div>
-          <label className="font-bold block mb-1">Kelas</label>
-          <input
-            required
-            placeholder="Misal: XI TKJ 1"
-            value={form.kelas_pasien}
-            onChange={(e) => setForm({ ...form, kelas_pasien: e.target.value })}
-            className="w-full px-3 py-2.5 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
-          />
-        </div>
-        <div>
-          <label className="font-bold block mb-1">Keluhan</label>
-          <input
-            required
-            placeholder="Misal: Pusing, Luka lecet"
-            value={form.keluhan}
-            onChange={(e) => setForm({ ...form, keluhan: e.target.value })}
-            className="w-full px-3 py-2.5 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
-          />
-        </div>
-        <div>
-          <label className="font-bold block mb-1">Tindakan Pertolongan</label>
-          <input
-            required
-            placeholder="Misal: Istirahat, bersihkan luka"
-            value={form.tindakan}
-            onChange={(e) => setForm({ ...form, tindakan: e.target.value })}
-            className="w-full px-3 py-2.5 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
-          />
-        </div>
-        <div>
-          <label className="font-bold block mb-1">Obat / Alat P3K</label>
-          <input
-            placeholder="Opsional (misal: Paracetamol, Kasa)"
-            value={form.obat_diberikan}
-            onChange={(e) =>
-              setForm({ ...form, obat_diberikan: e.target.value })
-            }
-            className="w-full px-3 py-2.5 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
-          />
-        </div>
-        <button
-          type="submit"
-          disabled={submitting}
-          className="py-2.5 px-4 rounded-xl bg-[#D32F2F] hover:bg-red-700 text-white font-bold inline-flex items-center justify-center gap-1.5"
-        >
-          {submitting ? (
-            <Loader2 size={15} className="animate-spin" />
-          ) : (
-            <Plus size={15} />
-          )}
-          <span>Simpan Log UKS</span>
-        </button>
       </form>
 
       {/* Filter & Search Bar */}
@@ -402,8 +545,18 @@ export default function PengurusUksPage() {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Cari pasien, kelas, keluhan, petugas..."
-            className="w-full pl-8 pr-3 py-2 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
+            className="w-full pl-8 pr-8 py-2 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
           />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Hapus pencarian"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+            >
+              <X size={13} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -440,7 +593,7 @@ export default function PengurusUksPage() {
                   >
                     <td className="px-4 py-3 whitespace-nowrap">
                       <div className="font-semibold">
-                        {new Date(l.tanggal).toLocaleDateString('id-ID')}
+                        {formatTanggalUks(l.tanggal)}
                       </div>
                       {l.waktu && (
                         <div className="text-[11px] font-mono text-slate-400">
@@ -490,9 +643,13 @@ export default function PengurusUksPage() {
 
       {/* Modal Edit Log UKS */}
       {editingLog && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+        <div
+          onClick={() => !updating && setEditingLog(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+        >
           <form
             onSubmit={handleUpdate}
+            onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-[#230709] border border-slate-200 dark:border-red-900/70 p-5 shadow-xl space-y-3 text-xs"
           >
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-red-900/60 pb-2.5">
@@ -501,6 +658,7 @@ export default function PengurusUksPage() {
               </h2>
               <button
                 type="button"
+                disabled={updating}
                 onClick={() => setEditingLog(null)}
                 className="p-1 rounded-lg text-slate-400 hover:text-slate-600"
               >
@@ -514,6 +672,7 @@ export default function PengurusUksPage() {
                 <input
                   type="date"
                   required
+                  disabled={updating}
                   value={editForm.tanggal}
                   onChange={(e) =>
                     setEditForm({ ...editForm, tanggal: e.target.value })
@@ -522,9 +681,10 @@ export default function PengurusUksPage() {
                 />
               </div>
               <div>
-                <label className="font-bold block mb-1">Waktu</label>
+                <label className="font-bold block mb-1">Waktu (WITA)</label>
                 <input
                   type="time"
+                  disabled={updating}
                   value={editForm.waktu}
                   onChange={(e) =>
                     setEditForm({ ...editForm, waktu: e.target.value })
@@ -539,6 +699,7 @@ export default function PengurusUksPage() {
                 <label className="font-bold block mb-1">Nama Pasien</label>
                 <input
                   required
+                  disabled={updating}
                   value={editForm.nama_pasien}
                   onChange={(e) =>
                     setEditForm({ ...editForm, nama_pasien: e.target.value })
@@ -550,6 +711,7 @@ export default function PengurusUksPage() {
                 <label className="font-bold block mb-1">Kelas</label>
                 <input
                   required
+                  disabled={updating}
                   value={editForm.kelas_pasien}
                   onChange={(e) =>
                     setEditForm({ ...editForm, kelas_pasien: e.target.value })
@@ -563,6 +725,7 @@ export default function PengurusUksPage() {
               <label className="font-bold block mb-1">Keluhan</label>
               <input
                 required
+                disabled={updating}
                 value={editForm.keluhan}
                 onChange={(e) =>
                   setEditForm({ ...editForm, keluhan: e.target.value })
@@ -575,6 +738,7 @@ export default function PengurusUksPage() {
               <label className="font-bold block mb-1">Tindakan Pertolongan</label>
               <input
                 required
+                disabled={updating}
                 value={editForm.tindakan}
                 onChange={(e) =>
                   setEditForm({ ...editForm, tindakan: e.target.value })
@@ -586,6 +750,7 @@ export default function PengurusUksPage() {
             <div>
               <label className="font-bold block mb-1">Obat / Alat P3K</label>
               <input
+                disabled={updating}
                 value={editForm.obat_diberikan}
                 onChange={(e) =>
                   setEditForm({ ...editForm, obat_diberikan: e.target.value })
@@ -597,6 +762,7 @@ export default function PengurusUksPage() {
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
+                disabled={updating}
                 onClick={() => setEditingLog(null)}
                 className="px-4 py-2 rounded-xl border border-slate-200 dark:border-red-900/60 font-bold"
               >
@@ -605,7 +771,7 @@ export default function PengurusUksPage() {
               <button
                 type="submit"
                 disabled={updating}
-                className="px-4 py-2 rounded-xl bg-[#D32F2F] hover:bg-red-700 text-white font-bold inline-flex items-center gap-1.5"
+                className="px-4 py-2 rounded-xl bg-[#D32F2F] hover:bg-red-700 text-white font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
               >
                 {updating && <Loader2 size={14} className="animate-spin" />}
                 <span>Simpan Perubahan</span>

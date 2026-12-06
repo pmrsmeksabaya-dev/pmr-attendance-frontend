@@ -13,12 +13,15 @@ import {
   X,
   RotateCcw,
   UserCheck,
+  ExternalLink,
+  Info,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, OwnerUser, ApiError } from '@/lib/api';
 import { getUser, clearSession } from '@/lib/auth';
 import { API_BASE_URL } from '@/lib/constants';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import { ConfirmModal } from '@/components/admin/ConfirmModal';
 
 type RoleOption = 'anggota' | 'pengurus' | 'admin' | 'owner';
 type RoleFilter = 'ALL' | RoleOption;
@@ -52,6 +55,11 @@ export default function AdminSettingsPage() {
   const [users, setUsers] = useState<OwnerUser[]>([]);
   const [loading, setLoading] = useState(false);
   const [updatingUserId, setUpdatingUserId] = useState<string | null>(null);
+
+  const [pendingRoleChange, setPendingRoleChange] = useState<{
+    user: OwnerUser;
+    newRole: RoleOption;
+  } | null>(null);
 
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<RoleFilter>('ALL');
@@ -88,7 +96,7 @@ export default function AdminSettingsPage() {
     fetchOwnerUsers();
   }, [fetchOwnerUsers]);
 
-  const handleChangeRole = async (userId: string, newRole: RoleOption) => {
+  const executeRoleChange = async (userId: string, newRole: RoleOption) => {
     if (updatingUserId) return;
     setUpdatingUserId(userId);
     try {
@@ -99,6 +107,7 @@ export default function AdminSettingsPage() {
           String(u.id) === String(userId) ? { ...u, role: newRole } : u
         )
       );
+      setPendingRoleChange(null);
     } catch (e: any) {
       if (!handleUnauthorized(e)) {
         toast.error(e?.message || 'Gagal mengubah role');
@@ -106,6 +115,18 @@ export default function AdminSettingsPage() {
     } finally {
       setUpdatingUserId(null);
     }
+  };
+
+  const handleSelectRole = (user: OwnerUser, newRole: RoleOption) => {
+    const currentRole = normalizeUserRole(user.role);
+    if (currentRole === newRole) return;
+
+    if (newRole === 'admin' || newRole === 'owner') {
+      setPendingRoleChange({ user, newRole });
+      return;
+    }
+
+    executeRoleChange(String(user.id), newRole);
   };
 
   const handleCopy = async (text: string, field: 'api' | 'wa') => {
@@ -117,7 +138,7 @@ export default function AdminSettingsPage() {
           ? 'URL Endpoint API disalin'
           : 'Nomor Bot WhatsApp disalin'
       );
-      setTimeout(() => setCopiedField(null), 2000);
+      window.setTimeout(() => setCopiedField(null), 2000);
     } catch {
       toast.error('Gagal menyalin ke clipboard');
     }
@@ -239,6 +260,15 @@ export default function AdminSettingsPage() {
             >
               {copiedField === 'wa' ? 'WA Tersalin' : 'Salin WA'}
             </button>
+            <a
+              href={`https://wa.me/${BOT_WA_NUMBER}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Buka Chat WhatsApp Bot"
+              className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 transition"
+            >
+              <ExternalLink size={14} />
+            </a>
           </div>
         </div>
       </div>
@@ -402,10 +432,7 @@ export default function AdminSettingsPage() {
                             : 'Ubah hak akses role'
                         }
                         onChange={(e) =>
-                          handleChangeRole(
-                            String(u.id),
-                            e.target.value as RoleOption
-                          )
+                          handleSelectRole(u, e.target.value as RoleOption)
                         }
                         className={`px-3 py-1.5 rounded-xl border font-bold text-xs focus:outline-none focus:ring-2 focus:ring-[#D32F2F] disabled:opacity-60 transition ${
                           ROLE_BADGE_STYLES[normalizedRole]
@@ -422,8 +449,49 @@ export default function AdminSettingsPage() {
               })}
             </div>
           )}
+
+          {/* Ringkasan Matriks Hak Akses */}
+          <div className="px-5 py-3.5 bg-red-50/60 dark:bg-red-950/45 border-t border-slate-100 dark:border-red-900/40 flex items-start gap-2.5 text-[11px] text-slate-600 dark:text-red-200/80">
+            <Info size={15} className="text-[#D32F2F] shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              <b>ANGGOTA:</b> Absensi &amp; pengajuan izin • <b>PENGURUS:</b>{' '}
+              Portal pengurus (Kas, UKS, Inventaris, Surat, Verifikasi Izin) •{' '}
+              <b>ADMIN:</b> Sesi QR, Data Anggota &amp; Laporan • <b>OWNER:</b>{' '}
+              Akses penuh termasuk hapus sesi &amp; pengaturan role.
+            </p>
+          </div>
         </div>
       )}
+
+      {/* Modal Konfirmasi Promosi Role Tinggi */}
+      <ConfirmModal
+        open={Boolean(pendingRoleChange)}
+        title={`Tetapkan Role ${pendingRoleChange?.newRole.toUpperCase()}?`}
+        detailBadge={
+          pendingRoleChange
+            ? `${pendingRoleChange.user.nama || pendingRoleChange.user.id}${
+                pendingRoleChange.user.kelas
+                  ? ` (${pendingRoleChange.user.kelas})`
+                  : ''
+              }`
+            : undefined
+        }
+        description={
+          pendingRoleChange?.newRole === 'owner'
+            ? 'Pengguna dengan role OWNER memiliki kendali penuh atas seluruh data sistem, penghapusan sesi, dan pengaturan hak akses anggota lainnya.'
+            : 'Pengguna dengan role ADMIN dapat membuka/menutup sesi QR, mengelola data anggota, serta mengunduh seluruh rekap laporan absensi.'
+        }
+        confirmText={`Ya, Jadikan ${pendingRoleChange?.newRole.toUpperCase()}`}
+        loading={Boolean(updatingUserId)}
+        onConfirm={() => {
+          if (!pendingRoleChange) return;
+          executeRoleChange(
+            String(pendingRoleChange.user.id),
+            pendingRoleChange.newRole
+          );
+        }}
+        onClose={() => !updatingUserId && setPendingRoleChange(null)}
+      />
     </div>
   );
 }

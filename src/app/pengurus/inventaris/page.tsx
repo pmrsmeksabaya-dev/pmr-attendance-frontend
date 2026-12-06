@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Package,
   Plus,
@@ -13,6 +13,8 @@ import {
   AlertCircle,
   Boxes,
   X,
+  RefreshCw,
+  RotateCcw,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { apiFetch } from '@/lib/api';
@@ -31,6 +33,8 @@ interface InventarisItem {
   updated_at?: string;
 }
 
+type ConditionFilter = 'ALL' | 'HAS_DAMAGED' | 'ALL_GOOD';
+
 const KATEGORI_OPTIONS: { value: string; label: string }[] = [
   {
     value: 'Alat Medis & P3K',
@@ -38,7 +42,7 @@ const KATEGORI_OPTIONS: { value: string; label: string }[] = [
   },
   {
     value: 'Obat-obatan & Bahan Habis Pakai',
-    label: 'Obat-obatan & Habis Pakai (Kasa, Plester, Antiseptik)',
+    label: 'Obat-obatan & Bahan Habis Pakai (Kasa, Plester, Antiseptik)',
   },
   {
     value: 'Alat Evakuasi & Tandu',
@@ -75,6 +79,7 @@ export default function PengurusInventarisPage() {
 
   // Filter & Pencarian
   const [filterKategori, setFilterKategori] = useState('ALL');
+  const [conditionFilter, setConditionFilter] = useState<ConditionFilter>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
   // Form Tambah Alat
@@ -101,30 +106,44 @@ export default function PengurusInventarisPage() {
   });
   const [updating, setUpdating] = useState(false);
 
-  const loadItems = async () => {
+  const loadItems = useCallback(async () => {
     setLoading(true);
     try {
       const res = await apiFetch<{ data: InventarisItem[] }>(
         '/api/pengurus/inventaris'
       );
       setItems(res.data || []);
-    } catch (e: any) {
-      toast.error(e.message || 'Gagal memuat data inventaris.');
+    } catch (e: unknown) {
+      const message =
+        e instanceof Error ? e.message : 'Gagal memuat data inventaris.';
+      toast.error(message);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadItems();
-  }, []);
+  }, [loadItems]);
+
+  // Tutup modal edit dengan tombol Escape
+  useEffect(() => {
+    if (!editingItem) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !updating) setEditingItem(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingItem, updating]);
 
   // Gabungkan daftar kategori standar dengan kategori lama jika masih ada di database
   const allFilterCategories = useMemo(() => {
     const standardValues = KATEGORI_OPTIONS.map((k) => k.value);
     const legacyValues = items
       .map((i) => i.kategori)
-      .filter((kat): kat is string => Boolean(kat) && !standardValues.includes(kat));
+      .filter(
+        (kat): kat is string => Boolean(kat) && !standardValues.includes(kat)
+      );
     return Array.from(new Set([...standardValues, ...legacyValues]));
   }, [items]);
 
@@ -137,24 +156,55 @@ export default function PengurusInventarisPage() {
   }, [items]);
 
   const filteredItems = useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
     return items.filter((item) => {
       const matchKat =
         filterKategori === 'ALL' || item.kategori === filterKategori;
-      const q = searchQuery.toLowerCase().trim();
+
+      const matchCondition =
+        conditionFilter === 'ALL' ||
+        (conditionFilter === 'HAS_DAMAGED' && Number(item.jumlah_rusak) > 0) ||
+        (conditionFilter === 'ALL_GOOD' && Number(item.jumlah_rusak) === 0);
+
       const matchQuery =
         !q ||
         item.kode_barang.toLowerCase().includes(q) ||
         item.nama_barang.toLowerCase().includes(q) ||
         (item.kategori || '').toLowerCase().includes(q) ||
-        (item.lokasi_simpan || '').toLowerCase().includes(q);
-      return matchKat && matchQuery;
+        (item.lokasi_simpan || '').toLowerCase().includes(q) ||
+        (item.catatan || '').toLowerCase().includes(q);
+
+      return matchKat && matchCondition && matchQuery;
     });
-  }, [items, filterKategori, searchQuery]);
+  }, [items, filterKategori, conditionFilter, searchQuery]);
+
+  const hasActiveFilter =
+    filterKategori !== 'ALL' ||
+    conditionFilter !== 'ALL' ||
+    searchQuery.trim().length > 0;
+
+  const resetFilters = () => {
+    setFilterKategori('ALL');
+    setConditionFilter('ALL');
+    setSearchQuery('');
+  };
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
+    const kodeNormalized = form.kode_barang.trim().toUpperCase();
+    const namaNormalized = form.nama_barang.trim();
     const baik = Math.max(0, Number(form.jumlah_baik) || 0);
     const rusak = Math.max(0, Number(form.jumlah_rusak) || 0);
+
+    if (!kodeNormalized || !namaNormalized) {
+      toast.error('Kode barang dan nama barang wajib diisi.');
+      return;
+    }
+
+    if (items.some((i) => i.kode_barang.toUpperCase() === kodeNormalized)) {
+      toast.error(`Kode barang "${kodeNormalized}" sudah terdaftar.`);
+      return;
+    }
 
     if (baik + rusak <= 0) {
       toast.error('Jumlah baik atau rusak minimal 1 unit.');
@@ -166,8 +216,8 @@ export default function PengurusInventarisPage() {
       await apiFetch<{ data: InventarisItem }>('/api/pengurus/inventaris', {
         method: 'POST',
         body: JSON.stringify({
-          kode_barang: form.kode_barang.trim().toUpperCase(),
-          nama_barang: form.nama_barang.trim(),
+          kode_barang: kodeNormalized,
+          nama_barang: namaNormalized,
           kategori: form.kategori,
           jumlah_total: baik + rusak,
           jumlah_baik: baik,
@@ -187,8 +237,10 @@ export default function PengurusInventarisPage() {
         catatan: '',
       });
       loadItems();
-    } catch (e: any) {
-      toast.error(e.message || 'Gagal menambah inventaris.');
+    } catch (e: unknown) {
+      const message =
+        e instanceof Error ? e.message : 'Gagal menambah inventaris.';
+      toast.error(message);
     } finally {
       setSubmitting(false);
     }
@@ -211,8 +263,31 @@ export default function PengurusInventarisPage() {
     e.preventDefault();
     if (!editingItem) return;
 
+    const kodeNormalized = editForm.kode_barang.trim().toUpperCase();
+    const namaNormalized = editForm.nama_barang.trim();
     const baik = Math.max(0, Number(editForm.jumlah_baik) || 0);
     const rusak = Math.max(0, Number(editForm.jumlah_rusak) || 0);
+
+    if (!kodeNormalized || !namaNormalized) {
+      toast.error('Kode barang dan nama barang wajib diisi.');
+      return;
+    }
+
+    if (
+      items.some(
+        (i) =>
+          i.id !== editingItem.id &&
+          i.kode_barang.toUpperCase() === kodeNormalized
+      )
+    ) {
+      toast.error(`Kode barang "${kodeNormalized}" sudah digunakan barang lain.`);
+      return;
+    }
+
+    if (baik + rusak <= 0) {
+      toast.error('Jumlah baik atau rusak minimal 1 unit.');
+      return;
+    }
 
     setUpdating(true);
     try {
@@ -221,22 +296,24 @@ export default function PengurusInventarisPage() {
         {
           method: 'PATCH',
           body: JSON.stringify({
-            kode_barang: editForm.kode_barang.trim().toUpperCase(),
-            nama_barang: editForm.nama_barang.trim(),
+            kode_barang: kodeNormalized,
+            nama_barang: namaNormalized,
             kategori: editForm.kategori,
             jumlah_total: baik + rusak,
             jumlah_baik: baik,
             jumlah_rusak: rusak,
-            lokasi_simpan: editForm.lokasi_simpan.trim(),
+            lokasi_simpan: editForm.lokasi_simpan.trim() || 'Ruang UKS PMR',
             catatan: editForm.catatan.trim() || null,
           }),
         }
       );
-      toast.success(`Inventaris ${editForm.nama_barang} diperbarui.`);
+      toast.success(`Inventaris ${namaNormalized} diperbarui.`);
       setEditingItem(null);
       loadItems();
-    } catch (e: any) {
-      toast.error(e.message || 'Gagal memperbarui inventaris.');
+    } catch (e: unknown) {
+      const message =
+        e instanceof Error ? e.message : 'Gagal memperbarui inventaris.';
+      toast.error(message);
     } finally {
       setUpdating(false);
     }
@@ -257,8 +334,10 @@ export default function PengurusInventarisPage() {
       });
       toast.success('Barang inventaris dihapus.');
       loadItems();
-    } catch (e: any) {
-      toast.error(e.message || 'Gagal menghapus inventaris.');
+    } catch (e: unknown) {
+      const message =
+        e instanceof Error ? e.message : 'Gagal menghapus inventaris.';
+      toast.error(message);
     }
   };
 
@@ -268,22 +347,36 @@ export default function PengurusInventarisPage() {
       return;
     }
 
-    const activeFilters: string[] = [];
-    if (filterKategori !== 'ALL') activeFilters.push(`Kategori: ${filterKategori}`);
-    if (searchQuery.trim()) activeFilters.push(`Cari: "${searchQuery.trim()}"`);
+    try {
+      const activeFilters: string[] = [];
+      if (filterKategori !== 'ALL')
+        activeFilters.push(`Kategori: ${filterKategori}`);
+      if (conditionFilter === 'HAS_DAMAGED')
+        activeFilters.push('Kondisi: Ada Rusak');
+      if (conditionFilter === 'ALL_GOOD')
+        activeFilters.push('Kondisi: 100% Baik');
+      if (searchQuery.trim())
+        activeFilters.push(`Cari: "${searchQuery.trim()}"`);
 
-    exportInventarisExcel(filteredItems, {
-      unitName: 'PMR Wira Unit SMKN 1 Pringgabaya',
-      filterLabel:
-        activeFilters.length > 0 ? activeFilters.join(' • ') : undefined,
-    });
+      exportInventarisExcel(filteredItems, {
+        unitName: 'PMR Wira Unit SMKN 1 Pringgabaya',
+        filterLabel:
+          activeFilters.length > 0 ? activeFilters.join(' • ') : undefined,
+      });
 
-    toast.success('Laporan Inventaris (.xlsx) berhasil diunduh.');
+      toast.success('Laporan Inventaris (.xlsx) berhasil diunduh.');
+    } catch {
+      toast.error('Gagal mengekspor laporan Inventaris.');
+    }
   };
 
   const formTotalPreview =
     Math.max(0, Number(form.jumlah_baik) || 0) +
     Math.max(0, Number(form.jumlah_rusak) || 0);
+
+  const editFormTotalPreview =
+    Math.max(0, Number(editForm.jumlah_baik) || 0) +
+    Math.max(0, Number(editForm.jumlah_rusak) || 0);
 
   const isLegacyEditKategori =
     Boolean(editForm.kategori) &&
@@ -304,14 +397,30 @@ export default function PengurusInventarisPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExportExcel}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-red-900/60 bg-white dark:bg-[#330C0F] hover:bg-red-50 dark:hover:bg-red-950/70 text-xs font-bold shadow-sm transition self-start sm:self-auto"
-        >
-          <Download size={15} className="text-[#D32F2F]" />
-          <span>Ekspor Excel (.xlsx)</span>
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={loadItems}
+            disabled={loading}
+            title="Muat ulang inventaris"
+            className="inline-flex items-center justify-center p-2.5 rounded-xl border border-slate-200 dark:border-red-900/60 bg-white dark:bg-[#330C0F] hover:bg-red-50 dark:hover:bg-red-950/70 text-xs font-bold shadow-sm transition disabled:opacity-50"
+          >
+            <RefreshCw
+              size={15}
+              className={loading ? 'animate-spin text-[#D32F2F]' : ''}
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            disabled={loading || filteredItems.length === 0}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-red-900/60 bg-white dark:bg-[#330C0F] hover:bg-red-50 dark:hover:bg-red-950/70 text-xs font-bold shadow-sm transition disabled:opacity-50"
+          >
+            <Download size={15} className="text-[#D32F2F]" />
+            <span>Ekspor Excel (.xlsx)</span>
+          </button>
+        </div>
       </div>
 
       {/* Ringkasan Kondisi Stok */}
@@ -437,7 +546,7 @@ export default function PengurusInventarisPage() {
         <button
           type="submit"
           disabled={submitting}
-          className="py-2.5 px-4 rounded-xl bg-[#D32F2F] hover:bg-red-700 text-white font-bold inline-flex items-center justify-center gap-1.5"
+          className="py-2.5 px-4 rounded-xl bg-[#D32F2F] hover:bg-red-700 text-white font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-70"
         >
           {submitting ? (
             <Loader2 size={15} className="animate-spin" />
@@ -449,13 +558,11 @@ export default function PengurusInventarisPage() {
       </form>
 
       {/* Filter & Search Bar */}
-      <div className="bg-white dark:bg-[#330C0F] p-4 rounded-2xl border border-slate-200/80 dark:border-red-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+      <div className="bg-white dark:bg-[#330C0F] p-4 rounded-2xl border border-slate-200/80 dark:border-red-900/60 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
         <div className="flex flex-wrap items-center gap-2">
-          <label htmlFor="filter-kategori" className="font-bold text-slate-600 dark:text-red-200">
-            Filter Kategori:
-          </label>
           <select
             id="filter-kategori"
+            aria-label="Filter Kategori"
             value={filterKategori}
             onChange={(e) => setFilterKategori(e.target.value)}
             className="px-3 py-2 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900 font-bold"
@@ -467,18 +574,33 @@ export default function PengurusInventarisPage() {
               </option>
             ))}
           </select>
-          {filterKategori !== 'ALL' && (
+
+          <select
+            aria-label="Filter Kondisi Barang"
+            value={conditionFilter}
+            onChange={(e) =>
+              setConditionFilter(e.target.value as ConditionFilter)
+            }
+            className="px-3 py-2 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900 font-bold"
+          >
+            <option value="ALL">Semua Kondisi</option>
+            <option value="HAS_DAMAGED">Ada Rusak</option>
+            <option value="ALL_GOOD">100% Baik</option>
+          </select>
+
+          {hasActiveFilter && (
             <button
               type="button"
-              onClick={() => setFilterKategori('ALL')}
-              className="text-[11px] font-bold text-[#D32F2F] hover:underline"
+              onClick={resetFilters}
+              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl font-bold text-[#D32F2F] hover:bg-red-50 dark:hover:bg-red-950/70 transition"
             >
-              Reset
+              <RotateCcw size={13} />
+              <span>Reset</span>
             </button>
           )}
         </div>
 
-        <div className="relative w-full sm:w-64">
+        <div className="relative w-full lg:w-72">
           <Search
             size={14}
             className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
@@ -488,8 +610,18 @@ export default function PengurusInventarisPage() {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Cari kode, nama, kategori, lokasi..."
-            className="w-full pl-8 pr-3 py-2 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
+            className="w-full pl-8 pr-8 py-2 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
           />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Hapus pencarian"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+            >
+              <X size={14} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -500,8 +632,17 @@ export default function PengurusInventarisPage() {
             <Loader2 className="animate-spin mx-auto text-[#D32F2F]" size={24} />
           </div>
         ) : filteredItems.length === 0 ? (
-          <div className="py-10 text-center text-xs text-slate-500 dark:text-red-200/75">
-            Tidak ada barang inventaris yang sesuai filter.
+          <div className="py-10 text-center text-xs text-slate-500 dark:text-red-200/75 space-y-2">
+            <p>Tidak ada barang inventaris yang sesuai filter.</p>
+            {hasActiveFilter && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="text-[#D32F2F] font-bold hover:underline"
+              >
+                Tampilkan semua barang
+              </button>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -591,8 +732,9 @@ export default function PengurusInventarisPage() {
               </h2>
               <button
                 type="button"
+                disabled={updating}
                 onClick={() => setEditingItem(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600"
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 disabled:opacity-50"
               >
                 <X size={16} />
               </button>
@@ -686,7 +828,9 @@ export default function PengurusInventarisPage() {
             </div>
 
             <div>
-              <label className="font-bold block mb-1">Catatan</label>
+              <label className="font-bold block mb-1">
+                Catatan (Total Otomatis: {editFormTotalPreview})
+              </label>
               <input
                 value={editForm.catatan}
                 onChange={(e) =>
@@ -699,15 +843,16 @@ export default function PengurusInventarisPage() {
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
+                disabled={updating}
                 onClick={() => setEditingItem(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-red-900/60 font-bold"
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-red-900/60 font-bold disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
                 disabled={updating}
-                className="px-4 py-2 rounded-xl bg-[#D32F2F] hover:bg-red-700 text-white font-bold inline-flex items-center gap-1.5"
+                className="px-4 py-2 rounded-xl bg-[#D32F2F] hover:bg-red-700 text-white font-bold inline-flex items-center gap-1.5 disabled:opacity-70"
               >
                 {updating && <Loader2 size={14} className="animate-spin" />}
                 <span>Simpan Perubahan</span>

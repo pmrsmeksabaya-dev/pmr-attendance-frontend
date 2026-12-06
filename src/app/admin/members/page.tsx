@@ -17,6 +17,10 @@ import {
   XCircle,
   X,
   RotateCcw,
+  Copy,
+  FileSpreadsheet,
+  Users,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import * as XLSX from 'xlsx';
@@ -33,6 +37,12 @@ type ExtendedAdminMember = AdminMember & {
 };
 
 const PAGE_LIMIT = 15;
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) return err.message;
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
 
 export default function AdminMembersPage() {
   const router = useRouter();
@@ -84,22 +94,25 @@ export default function AdminMembersPage() {
       setMembers((res.data || []) as ExtendedAdminMember[]);
       setTotalPages(Math.max(1, res.totalPages || 1));
       setTotal(res.total ?? (res.data ? res.data.length : 0));
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (handleUnauthorized(e)) return;
-      toast.error(e?.message || 'Gagal memuat data anggota');
+      toast.error(getErrorMessage(e, 'Gagal memuat data anggota'));
     } finally {
       setLoading(false);
     }
   }, [page, search, kelasFilter, statusFilter, angkatanFilter, handleUnauthorized]);
 
   useEffect(() => {
-    const timer = setTimeout(fetchMembers, 250);
-    return () => clearTimeout(timer);
+    const timer = window.setTimeout(fetchMembers, 250);
+    return () => window.clearTimeout(timer);
   }, [fetchMembers]);
 
-  const hasActiveFilters = Boolean(
-    search.trim() || kelasFilter.trim() || statusFilter || angkatanFilter.trim()
-  );
+  const activeFilterCount = [
+    search.trim(),
+    kelasFilter.trim(),
+    statusFilter,
+    angkatanFilter.trim(),
+  ].filter(Boolean).length;
 
   const handleResetFilters = () => {
     setPage(1);
@@ -117,12 +130,45 @@ export default function AdminMembersPage() {
       toast.success(`Anggota ${memberToArchive.nama} berhasil dinonaktifkan`);
       setMemberToArchive(null);
       fetchMembers();
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (handleUnauthorized(e)) return;
-      toast.error(e?.message || 'Gagal menonaktifkan anggota');
+      toast.error(getErrorMessage(e, 'Gagal menonaktifkan anggota'));
     } finally {
       setArchiving(false);
     }
+  };
+
+  const handleDownloadImportTemplate = () => {
+    const sampleRows = [
+      {
+        NIS: '2401001',
+        Nama: 'Contoh Siswa PMR',
+        'Jenis Kelamin': 'L',
+        Kelas: 'XI TJKT 1',
+        Jurusan: 'TJKT',
+        Angkatan: '2026',
+        'Nomor WhatsApp': '6281234567890',
+        Jabatan: 'Anggota',
+        Status: 'AKTIF',
+      },
+    ];
+
+    const ws = XLSX.utils.json_to_sheet(sampleRows);
+    ws['!cols'] = [
+      { wch: 14 },
+      { wch: 26 },
+      { wch: 15 },
+      { wch: 14 },
+      { wch: 14 },
+      { wch: 11 },
+      { wch: 18 },
+      { wch: 16 },
+      { wch: 12 },
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Template Anggota');
+    XLSX.writeFile(wb, 'Template_Import_Anggota_PMR.xlsx');
+    toast.success('Template Excel berhasil diunduh.');
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -142,9 +188,9 @@ export default function AdminMembersPage() {
       } else {
         fetchMembers();
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (!handleUnauthorized(err)) {
-        toast.error(err?.message || 'Gagal mengimpor file CSV/Excel');
+        toast.error(getErrorMessage(err, 'Gagal mengimpor file CSV/Excel'));
       }
     } finally {
       setImporting(false);
@@ -156,16 +202,32 @@ export default function AdminMembersPage() {
     if (exporting) return;
     setExporting(true);
     try {
-      const res = await api.getAdminMembers({
+      const firstPage = await api.getAdminMembers({
         page: 1,
-        limit: 1000,
+        limit: 500,
         search: search.trim(),
         kelas: kelasFilter.trim(),
         status: statusFilter,
         angkatan: angkatanFilter.trim(),
       });
 
-      const list = (res.data || []) as ExtendedAdminMember[];
+      const list = [...((firstPage.data || []) as ExtendedAdminMember[])];
+      const maxPages = Math.max(1, firstPage.totalPages || 1);
+
+      for (let p = 2; p <= maxPages; p++) {
+        const nextRes = await api.getAdminMembers({
+          page: p,
+          limit: 500,
+          search: search.trim(),
+          kelas: kelasFilter.trim(),
+          status: statusFilter,
+          angkatan: angkatanFilter.trim(),
+        });
+        if (nextRes.data?.length) {
+          list.push(...(nextRes.data as ExtendedAdminMember[]));
+        }
+      }
+
       if (list.length === 0) {
         toast.error('Tidak ada data anggota untuk diekspor.');
         return;
@@ -187,6 +249,7 @@ export default function AdminMembersPage() {
           Jurusan: displayJurusan,
           Angkatan: m.angkatan || '-',
           Jabatan: m.jabatan || 'Anggota',
+          Role: (m.role || 'anggota').toUpperCase(),
           'Nomor WhatsApp': m.nomor_whatsapp || '-',
           'Sync Bot (LID)': m.lid ? 'Tertaut' : 'Belum Chat Bot',
           'Status Anggota': m.status_anggota || 'NONAKTIF',
@@ -203,6 +266,7 @@ export default function AdminMembersPage() {
         { wch: 16 },
         { wch: 11 },
         { wch: 18 },
+        { wch: 12 },
         { wch: 18 },
         { wch: 16 },
         { wch: 15 },
@@ -214,12 +278,22 @@ export default function AdminMembersPage() {
       const statusSuffix = statusFilter ? `_${statusFilter}` : '';
       XLSX.writeFile(wb, `Data_Anggota_PMR_Wira${statusSuffix}_${dateStr}.xlsx`);
       toast.success(`Berhasil mengekspor ${list.length} data anggota (.xlsx).`);
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (!handleUnauthorized(err)) {
-        toast.error(err?.message || 'Gagal mengekspor data anggota');
+        toast.error(getErrorMessage(err, 'Gagal mengekspor data anggota'));
       }
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleCopyPhone = async (phone?: string | null) => {
+    if (!phone) return;
+    try {
+      await navigator.clipboard.writeText(phone);
+      toast.success(`Nomor ${phone} disalin`);
+    } catch {
+      toast.error('Gagal menyalin nomor WhatsApp');
     }
   };
 
@@ -227,21 +301,41 @@ export default function AdminMembersPage() {
     const upper = (status || '').toUpperCase();
     if (upper === 'AKTIF') {
       return (
-        <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800/60">
+        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800/60">
           AKTIF
         </span>
       );
     }
     if (upper === 'ALUMNI') {
       return (
-        <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200 dark:bg-sky-950/70 dark:text-sky-300 dark:border-sky-800/60">
+        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200 dark:bg-sky-950/70 dark:text-sky-300 dark:border-sky-800/60">
           ALUMNI
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200 dark:bg-red-950/70 dark:text-red-200/80 dark:border-red-900/60">
+      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700">
         {upper || 'NONAKTIF'}
+      </span>
+    );
+  };
+
+  const renderRoleBadge = (role?: string | null) => {
+    const upper = (role || '').toUpperCase();
+    if (!upper || upper === 'ANGGOTA') return null;
+
+    const style =
+      upper === 'OWNER'
+        ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/80 dark:text-amber-300 dark:border-amber-800/60'
+        : upper === 'ADMIN'
+          ? 'bg-red-50 text-[#D32F2F] border-red-200 dark:bg-red-950/80 dark:text-red-300 dark:border-red-800/60'
+          : 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/80 dark:text-sky-300 dark:border-sky-800/60';
+
+    return (
+      <span
+        className={`ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold border ${style}`}
+      >
+        {upper}
       </span>
     );
   };
@@ -251,89 +345,114 @@ export default function AdminMembersPage() {
 
   return (
     <div className="space-y-5">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-            Data Anggota PMR
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-red-200/75 mt-0.5">
-            Total terdaftar:{' '}
-            <span className="font-bold text-[#D32F2F] dark:text-red-300">
-              {total}
-            </span>{' '}
-            anggota
-          </p>
+      {/* HERO HEADER */}
+      <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#D32F2F] via-red-700 to-red-950 p-5 sm:p-6 text-white shadow-xl shadow-red-950/20 dark:shadow-black/40 ring-1 ring-white/15">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-14 -right-14 h-44 w-44 rounded-full bg-white/15 blur-2xl"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-16 -left-12 h-40 w-40 rounded-full bg-rose-400/20 blur-2xl"
+        />
+
+        <div className="relative flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 border border-white/20 text-[10px] font-bold uppercase tracking-wider text-white/95">
+              <Users className="h-3.5 w-3.5" />
+              <span>Manajemen Keanggotaan • PMR Wira</span>
+            </div>
+            <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
+              Data Anggota PMR
+            </h1>
+            <p className="text-xs sm:text-sm text-white/85">
+              Total terdaftar:{' '}
+              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-black/20 border border-white/15 font-mono font-extrabold text-white">
+                {total}
+              </span>{' '}
+              anggota unit SMKN 1 Pringgabaya
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={fetchMembers}
+              title="Muat ulang data & status LID"
+              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/12 hover:bg-white/22 active:scale-[0.98] border border-white/20 text-xs font-bold text-white disabled:opacity-50 transition"
+            >
+              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={exporting || total === 0}
+              onClick={handleExportExcel}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/12 hover:bg-white/22 active:scale-[0.98] border border-white/20 text-xs font-bold text-white disabled:opacity-50 transition"
+            >
+              {exporting ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <Download size={14} />
+              )}
+              <span>Export Excel</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadImportTemplate}
+              title="Unduh format kolom Excel untuk import"
+              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/12 hover:bg-white/22 active:scale-[0.98] border border-white/20 text-xs font-bold text-white transition"
+            >
+              <FileSpreadsheet size={14} className="text-emerald-300" />
+              <span className="hidden md:inline">Template</span>
+            </button>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,.xlsx,.xls"
+              onChange={handleImportFile}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={importing}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/12 hover:bg-white/22 active:scale-[0.98] border border-white/20 text-xs font-bold text-white disabled:opacity-50 transition"
+            >
+              {importing ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <Upload size={14} />
+              )}
+              <span>Import CSV / Excel</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setEditingMember(null);
+                setModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white text-[#D32F2F] hover:bg-red-50 active:scale-[0.98] text-xs font-extrabold shadow-md shadow-black/15 transition"
+            >
+              <UserPlus size={15} />
+              <span>Tambah Anggota</span>
+            </button>
+          </div>
         </div>
+      </section>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={loading}
-            onClick={fetchMembers}
-            title="Muat ulang data & status LID"
-            className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white dark:bg-[#330C0F] border border-slate-200 dark:border-red-900/60 text-xs font-bold text-slate-700 dark:text-red-100 hover:border-[#D32F2F] disabled:opacity-50 transition"
-          >
-            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-            <span className="hidden md:inline">Refresh</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={exporting || total === 0}
-            onClick={handleExportExcel}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#330C0F] border border-slate-200 dark:border-red-900/60 text-xs font-bold text-slate-700 dark:text-red-100 hover:border-[#D32F2F] disabled:opacity-50 transition"
-          >
-            {exporting ? (
-              <Loader2 size={15} className="animate-spin" />
-            ) : (
-              <Download size={15} />
-            )}
-            <span>Export Excel</span>
-          </button>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".csv,.xlsx,.xls"
-            onChange={handleImportFile}
-            className="hidden"
-          />
-          <button
-            type="button"
-            disabled={importing}
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#330C0F] border border-slate-200 dark:border-red-900/60 text-xs font-bold text-slate-700 dark:text-red-100 hover:border-[#D32F2F] disabled:opacity-50 transition"
-          >
-            {importing ? (
-              <Loader2 size={15} className="animate-spin" />
-            ) : (
-              <Upload size={15} />
-            )}
-            <span>Import CSV / Excel</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setEditingMember(null);
-              setModalOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#D32F2F] hover:bg-red-700 text-white text-xs font-bold shadow-md shadow-red-600/20 transition"
-          >
-            <UserPlus size={15} />
-            <span>Tambah Anggota</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Filter Bar */}
-      <div className="bg-white dark:bg-[#330C0F] p-4 rounded-2xl border border-slate-200/80 dark:border-red-900/60 space-y-3">
+      {/* FILTER BAR */}
+      <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <div className="lg:col-span-2 relative">
             <Search
               size={15}
-              className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+              className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500"
             />
             <input
               type="text"
@@ -343,7 +462,7 @@ export default function AdminMembersPage() {
                 setSearch(e.target.value);
               }}
               placeholder="Cari NIS, Nama, atau No. WA..."
-              className="w-full pl-9 pr-8 py-2 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+              className="w-full pl-9 pr-8 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 dark:focus:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] dark:focus:border-red-500 transition"
             />
             {search && (
               <button
@@ -353,7 +472,7 @@ export default function AdminMembersPage() {
                   setSearch('');
                 }}
                 aria-label="Hapus pencarian"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-red-200"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
               >
                 <X size={14} />
               </button>
@@ -368,7 +487,7 @@ export default function AdminMembersPage() {
               setKelasFilter(e.target.value);
             }}
             placeholder="Filter Kelas (mis: XI TJKT 1)"
-            className="px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+            className="px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 dark:focus:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] dark:focus:border-red-500 transition"
           />
 
           <input
@@ -379,7 +498,7 @@ export default function AdminMembersPage() {
               setAngkatanFilter(e.target.value);
             }}
             placeholder="Angkatan (mis: 2026)"
-            className="px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+            className="px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 dark:focus:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] dark:focus:border-red-500 transition"
           />
 
           <select
@@ -388,7 +507,8 @@ export default function AdminMembersPage() {
               setPage(1);
               setStatusFilter(e.target.value);
             }}
-            className="px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+            aria-label="Filter Status Anggota"
+            className="px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 dark:focus:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] dark:focus:border-red-500 transition"
           >
             <option value="">Semua Status</option>
             <option value="AKTIF">AKTIF</option>
@@ -397,13 +517,18 @@ export default function AdminMembersPage() {
           </select>
         </div>
 
-        {hasActiveFilters && (
-          <div className="flex items-center justify-between pt-1 text-[11px] text-slate-500 dark:text-red-200/70">
-            <span>Menampilkan hasil penyaringan data anggota.</span>
+        {activeFilterCount > 0 && (
+          <div className="flex items-center justify-between pt-1.5 border-t border-slate-100 dark:border-slate-800/80 text-[11px] text-slate-500 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1.5">
+              <SlidersHorizontal size={12} className="text-[#D32F2F] dark:text-red-400" />
+              <span>
+                Menampilkan hasil penyaringan ({activeFilterCount} filter aktif).
+              </span>
+            </span>
             <button
               type="button"
               onClick={handleResetFilters}
-              className="inline-flex items-center gap-1 font-bold text-[#D32F2F] dark:text-red-300 hover:underline"
+              className="inline-flex items-center gap-1 font-bold text-[#D32F2F] dark:text-red-400 hover:underline"
             >
               <RotateCcw size={12} />
               <span>Reset Filter</span>
@@ -412,12 +537,126 @@ export default function AdminMembersPage() {
         )}
       </div>
 
-      {/* Table */}
-      <div className="bg-white dark:bg-[#330C0F] rounded-2xl border border-slate-200/80 dark:border-red-900/60 overflow-hidden shadow-2xs">
-        <div className="overflow-x-auto">
+      {/* DATA VIEW: MOBILE CARDS + DESKTOP TABLE */}
+      <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden shadow-2xs">
+        {/* TAMPILAN MOBILE (< md) */}
+        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+          {loading ? (
+            <div className="p-4 space-y-3 animate-pulse">
+              {[1, 2, 3, 4].map((idx) => (
+                <div
+                  key={idx}
+                  className="h-28 rounded-2xl bg-slate-100 dark:bg-slate-950/90 border border-slate-200/60 dark:border-slate-800"
+                />
+              ))}
+            </div>
+          ) : members.length === 0 ? (
+            <div className="py-10 px-4 text-center text-xs text-slate-400 dark:text-slate-500">
+              Tidak ada data anggota yang sesuai filter.
+            </div>
+          ) : (
+            members.map((m) => {
+              const rawJurusan =
+                m.jurusan && m.jurusan.trim() !== '' && m.jurusan.trim() !== '-'
+                  ? m.jurusan
+                  : m.kelas;
+              const displayJurusan = extractJurusanFromKelas(rawJurusan) || '-';
+
+              return (
+                <div key={m.id} className="p-4 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center flex-wrap gap-y-1">
+                        <span className="font-extrabold text-sm text-slate-900 dark:text-white">
+                          {m.nama}
+                        </span>
+                        {renderRoleBadge(m.role)}
+                      </div>
+                      <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                        NIS: {m.nis} • {m.kelas} ({displayJurusan})
+                      </p>
+                    </div>
+                    <div className="shrink-0">{renderStatusBadge(m.status_anggota)}</div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                    <span>
+                      Angkatan <b className="text-slate-700 dark:text-slate-300">{m.angkatan || '-'}</b>
+                      {m.jabatan ? ` • ${m.jabatan}` : ''}
+                    </span>
+
+                    <span
+                      className={`inline-flex items-center gap-1 font-medium ${
+                        m.lid
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {m.lid ? (
+                        <>
+                          <CheckCircle2 size={11} /> LID Tertaut
+                        </>
+                      ) : (
+                        <>
+                          <XCircle size={11} /> Belum Chat Bot
+                        </>
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-mono text-xs text-slate-700 dark:text-slate-300">
+                      <span>{m.nomor_whatsapp || '-'}</span>
+                      {m.nomor_whatsapp && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopyPhone(m.nomor_whatsapp)}
+                          title="Salin nomor WhatsApp"
+                          className="p-1 rounded-md text-slate-400 hover:text-[#D32F2F] dark:hover:text-red-400 transition"
+                        >
+                          <Copy size={12} />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingMember({
+                            ...m,
+                            jurusan: displayJurusan === '-' ? '' : displayJurusan,
+                          });
+                          setModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-950/70 dark:text-amber-300 dark:hover:bg-amber-900/70 text-[11px] font-bold transition"
+                      >
+                        <Pencil size={12} />
+                        <span>Edit</span>
+                      </button>
+                      {m.status_anggota === 'AKTIF' && (
+                        <button
+                          type="button"
+                          onClick={() => setMemberToArchive(m)}
+                          aria-label="Nonaktifkan Anggota"
+                          className="p-1.5 rounded-lg bg-red-50 text-[#D32F2F] hover:bg-red-100 dark:bg-red-950/70 dark:text-red-300 dark:hover:bg-red-900/70 transition"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* TAMPILAN DESKTOP (>= md) */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="bg-red-50/70 dark:bg-red-950/70 border-b border-slate-200 dark:border-red-900/60 text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-red-200">
+              <tr className="bg-slate-50/90 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
                 <th className="py-3.5 px-4 whitespace-nowrap">NIS</th>
                 <th className="py-3.5 px-4">Nama</th>
                 <th className="py-3.5 px-4 whitespace-nowrap">Kelas</th>
@@ -427,18 +666,40 @@ export default function AdminMembersPage() {
                 <th className="py-3.5 px-4 text-right whitespace-nowrap">Aksi</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-red-900/40 text-xs">
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
               {loading ? (
-                <tr>
-                  <td colSpan={7} className="py-10 text-center text-slate-400">
-                    <Loader2 className="animate-spin mx-auto text-[#D32F2F]" size={24} />
-                  </td>
-                </tr>
+                Array.from({ length: 6 }).map((_, idx) => (
+                  <tr key={idx} className="animate-pulse">
+                    <td className="py-3.5 px-4">
+                      <div className="h-4 w-20 rounded bg-slate-200/80 dark:bg-slate-800" />
+                    </td>
+                    <td className="py-3.5 px-4 space-y-1.5">
+                      <div className="h-4 w-40 rounded bg-slate-200/80 dark:bg-slate-800" />
+                      <div className="h-3 w-24 rounded bg-slate-100 dark:bg-slate-800/60" />
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <div className="h-4 w-20 rounded bg-slate-200/80 dark:bg-slate-800" />
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <div className="h-4 w-16 rounded bg-slate-200/80 dark:bg-slate-800" />
+                    </td>
+                    <td className="py-3.5 px-4 space-y-1.5">
+                      <div className="h-4 w-28 rounded bg-slate-200/80 dark:bg-slate-800" />
+                      <div className="h-3 w-20 rounded bg-slate-100 dark:bg-slate-800/60" />
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <div className="h-5 w-16 rounded-full bg-slate-200/80 dark:bg-slate-800" />
+                    </td>
+                    <td className="py-3.5 px-4 text-right">
+                      <div className="inline-block h-7 w-16 rounded-lg bg-slate-200/80 dark:bg-slate-800" />
+                    </td>
+                  </tr>
+                ))
               ) : members.length === 0 ? (
                 <tr>
                   <td
                     colSpan={7}
-                    className="py-10 text-center text-slate-400 dark:text-red-200/60"
+                    className="py-12 text-center text-slate-400 dark:text-slate-500"
                   >
                     Tidak ada data anggota yang sesuai filter.
                   </td>
@@ -454,27 +715,40 @@ export default function AdminMembersPage() {
                   return (
                     <tr
                       key={m.id}
-                      className="hover:bg-red-50/30 dark:hover:bg-red-950/30 transition-colors"
+                      className="hover:bg-red-50/40 dark:hover:bg-slate-800/50 transition-colors"
                     >
-                      <td className="py-3 px-4 font-mono font-bold text-slate-700 dark:text-red-100 whitespace-nowrap">
+                      <td className="py-3 px-4 font-mono font-bold text-slate-700 dark:text-slate-200 whitespace-nowrap">
                         {m.nis}
                       </td>
                       <td className="py-3 px-4 font-bold text-slate-900 dark:text-white">
-                        <div>{m.nama}</div>
-                        <span className="block text-[10px] font-normal text-slate-400 dark:text-red-200/65">
+                        <div className="flex items-center flex-wrap">
+                          <span>{m.nama}</span>
+                          {renderRoleBadge(m.role)}
+                        </div>
+                        <span className="block text-[10px] font-normal text-slate-400 dark:text-slate-400 mt-0.5">
                           Angkatan {m.angkatan || '-'}
                           {m.jabatan ? ` • ${m.jabatan}` : ''}
                         </span>
                       </td>
-                      <td className="py-3 px-4 whitespace-nowrap text-slate-700 dark:text-red-100/90">
+                      <td className="py-3 px-4 whitespace-nowrap text-slate-700 dark:text-slate-300">
                         {m.kelas}
                       </td>
-                      <td className="py-3 px-4 font-semibold text-slate-700 dark:text-red-100 whitespace-nowrap">
+                      <td className="py-3 px-4 font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
                         {displayJurusan}
                       </td>
                       <td className="py-3 px-4 font-mono whitespace-nowrap">
-                        <div className="text-slate-800 dark:text-red-100">
-                          {m.nomor_whatsapp || '-'}
+                        <div className="flex items-center gap-1.5 text-slate-800 dark:text-slate-200">
+                          <span>{m.nomor_whatsapp || '-'}</span>
+                          {m.nomor_whatsapp && (
+                            <button
+                              type="button"
+                              onClick={() => handleCopyPhone(m.nomor_whatsapp)}
+                              title="Salin nomor WhatsApp"
+                              className="p-1 rounded text-slate-400 hover:text-[#D32F2F] dark:hover:text-red-400 transition"
+                            >
+                              <Copy size={11} />
+                            </button>
+                          )}
                         </div>
                         <span
                           className={`inline-flex items-center gap-1 text-[10px] font-sans font-medium ${
@@ -517,7 +791,7 @@ export default function AdminMembersPage() {
                             <button
                               type="button"
                               onClick={() => setMemberToArchive(m)}
-                              className="p-2 rounded-lg bg-red-50 text-[#D32F2F] hover:bg-red-100 dark:bg-red-950/80 dark:text-red-300 dark:hover:bg-red-900/70 transition"
+                              className="p-2 rounded-lg bg-red-50 text-[#D32F2F] hover:bg-red-100 dark:bg-red-950/70 dark:text-red-300 dark:hover:bg-red-900/70 transition"
                               title="Nonaktifkan Anggota"
                             >
                               <Trash2 size={14} />
@@ -533,19 +807,23 @@ export default function AdminMembersPage() {
           </table>
         </div>
 
-        {/* Pagination */}
-        <div className="px-4 py-3 border-t border-slate-100 dark:border-red-900/40 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="text-slate-500 dark:text-red-200/70">
-            Menampilkan <b>{startItem}</b>–<b>{endItem}</b> dari <b>{total}</b>{' '}
-            anggota (Hal. <b>{page}</b>/{totalPages})
+        {/* PAGINATION */}
+        <div className="px-4 py-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50/50 dark:bg-slate-950/40">
+          <span className="text-slate-500 dark:text-slate-400">
+            Menampilkan <b className="text-slate-800 dark:text-slate-200">{startItem}</b>–
+            <b className="text-slate-800 dark:text-slate-200">{endItem}</b> dari{' '}
+            <b className="text-slate-800 dark:text-slate-200">{total}</b> anggota
           </span>
           <div className="flex items-center gap-1.5">
+            <span className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px] font-mono font-bold text-slate-600 dark:text-slate-300">
+              Hal. {page} / {totalPages}
+            </span>
             <button
               type="button"
               disabled={page <= 1 || loading}
               onClick={() => setPage((p) => p - 1)}
               aria-label="Halaman sebelumnya"
-              className="p-1.5 rounded-lg border border-slate-200 dark:border-red-900/60 text-slate-700 dark:text-red-100 hover:border-[#D32F2F] hover:text-[#D32F2F] disabled:opacity-40 transition"
+              className="p-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-[#D32F2F] hover:text-[#D32F2F] dark:hover:text-red-400 disabled:opacity-40 transition"
             >
               <ChevronLeft size={16} />
             </button>
@@ -554,7 +832,7 @@ export default function AdminMembersPage() {
               disabled={page >= totalPages || loading}
               onClick={() => setPage((p) => p + 1)}
               aria-label="Halaman berikutnya"
-              className="p-1.5 rounded-lg border border-slate-200 dark:border-red-900/60 text-slate-700 dark:text-red-100 hover:border-[#D32F2F] hover:text-[#D32F2F] disabled:opacity-40 transition"
+              className="p-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-[#D32F2F] hover:text-[#D32F2F] dark:hover:text-red-400 disabled:opacity-40 transition"
             >
               <ChevronRight size={16} />
             </button>

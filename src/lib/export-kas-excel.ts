@@ -8,6 +8,7 @@ export interface ExportKasRow {
   kategori?: string | null;
   keterangan?: string | null;
   nominal: number | string;
+  bukti_url?: string | null;
   pencatat?: {
     nama?: string | null;
     jabatan?: string | null;
@@ -37,6 +38,12 @@ const BORDER_TOTAL = {
 
 const RUPIAH_FORMAT = '"Rp" #,##0;-"Rp" #,##0;"-"';
 const RUPIAH_SALDO_FORMAT = '"Rp" #,##0;-"Rp" #,##0;"Rp 0"';
+
+function getSafeUrl(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = String(raw).trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : null;
+}
 
 function formatTanggalKas(dateStr?: string | null): string {
   if (!dateStr) return '-';
@@ -103,6 +110,7 @@ export function exportLaporanKasExcel(
     'Pengeluaran (Rp)',
     'Saldo (Rp)',
     'Dicatat Oleh',
+    'Bukti Transaksi',
   ];
 
   const colCount = headers.length;
@@ -141,6 +149,8 @@ export function exportLaporanKasExcel(
         : item.pencatat.nama
       : '-';
 
+    const safeBukti = getSafeUrl(item.bukti_url);
+
     sheetMatrix.push([
       idx + 1,
       formatTanggalKas(item.tanggal),
@@ -151,6 +161,7 @@ export function exportLaporanKasExcel(
       keluar,
       runningBalance,
       pencatatLabel,
+      safeBukti ? 'Lihat Bukti' : '-',
     ]);
   });
 
@@ -167,6 +178,7 @@ export function exportLaporanKasExcel(
     totalMasuk,
     totalKeluar,
     saldoAkhir,
+    '',
     '',
   ]);
 
@@ -222,8 +234,10 @@ export function exportLaporanKasExcel(
     };
   }
 
-  // Style Isi Transaksi + Formula Saldo Berjalan
+  // Style Isi Transaksi + Formula Saldo Berjalan + Hyperlink Bukti
   for (let r = FIRST_DATA_ROW_IDX; r <= LAST_DATA_ROW_IDX; r++) {
+    const rowData = sortedRows[r - FIRST_DATA_ROW_IDX];
+    const safeBukti = getSafeUrl(rowData?.bukti_url);
     const excelRowNum = r + 1;
     const isEvenRow = (r - HEADER_ROW_IDX) % 2 === 0;
     const baseFill = isEvenRow ? 'FFF8F8' : 'FFFFFF';
@@ -236,6 +250,7 @@ export function exportLaporanKasExcel(
       let cellFill = baseFill;
       let fontColor = '1E293B';
       let isBold = false;
+      let isUnderline = false;
       let horizontal: 'left' | 'center' | 'right' = 'left';
 
       if (c === 0 || c === 1) {
@@ -294,11 +309,28 @@ export function exportLaporanKasExcel(
         fontColor = Number(ws[addr].v) < 0 ? 'B91C1C' : '0F172A';
       }
 
+      // Kolom Bukti Transaksi (J) dengan Hyperlink aktif
+      if (c === 9) {
+        horizontal = 'center';
+        if (safeBukti) {
+          isBold = true;
+          isUnderline = true;
+          fontColor = '1D4ED8';
+          ws[addr].l = {
+            Target: safeBukti,
+            Tooltip: `Klik untuk membuka bukti transaksi: ${rowData?.keterangan || 'Kas PMR'}`,
+          };
+        } else {
+          fontColor = '94A3B8';
+        }
+      }
+
       ws[addr].s = {
         font: {
           name: 'Calibri',
           sz: 10,
           bold: isBold,
+          underline: isUnderline,
           color: { rgb: fontColor },
         },
         fill: { fgColor: { rgb: cellFill } },
@@ -375,15 +407,16 @@ export function exportLaporanKasExcel(
 
   // Auto-fit lebar kolom
   ws['!cols'] = [
-    { wch: 5 },  // No
-    { wch: 15 }, // Tanggal
-    { wch: 12 }, // Jenis
-    { wch: 18 }, // Kategori
-    { wch: 36 }, // Uraian / Keterangan
-    { wch: 18 }, // Pemasukan
-    { wch: 18 }, // Pengeluaran
-    { wch: 18 }, // Saldo
-    { wch: 24 }, // Dicatat Oleh
+    { wch: 5 },  // A: No
+    { wch: 15 }, // B: Tanggal
+    { wch: 12 }, // C: Jenis
+    { wch: 26 }, // D: Kategori
+    { wch: 36 }, // E: Uraian / Keterangan
+    { wch: 18 }, // F: Pemasukan
+    { wch: 18 }, // G: Pengeluaran
+    { wch: 18 }, // H: Saldo
+    { wch: 24 }, // I: Dicatat Oleh
+    { wch: 18 }, // J: Bukti Transaksi
   ];
 
   // AutoFilter pada header tabel

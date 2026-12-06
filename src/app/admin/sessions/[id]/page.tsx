@@ -21,6 +21,8 @@ import {
   Clock,
   MapPin,
   QrCode,
+  Radio,
+  UserCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import * as XLSX from 'xlsx';
@@ -54,12 +56,88 @@ interface AbsentMemberRow {
   status_kehadiran?: string | null;
 }
 
+interface SessionAdminUser {
+  nama?: string;
+  role?: string;
+}
+
+type GradeFilter = 'ALL' | 'X' | 'XI' | 'XII';
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) return err.message;
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
+
+function extractGrade(kelas?: string): GradeFilter | null {
+  if (!kelas) return null;
+  const upper = kelas.trim().toUpperCase();
+  if (upper.startsWith('XII')) return 'XII';
+  if (upper.startsWith('XI')) return 'XI';
+  if (upper.startsWith('X')) return 'X';
+  return null;
+}
+
+function QrWithCenterLogo({
+  qrImageUrl,
+  alt,
+  sizeClass,
+  logoBoxClass,
+}: {
+  qrImageUrl: string;
+  alt: string;
+  sizeClass: string;
+  logoBoxClass: string;
+}) {
+  const [logoError, setLogoError] = useState(false);
+
+  return (
+    <div className="relative inline-flex items-center justify-center select-none">
+      <img src={qrImageUrl} alt={alt} className={`${sizeClass} object-contain`} />
+      {/* Badge Logo PMR di tengah QR (aman karena QR memakai ecc=H) */}
+      <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+        <div
+          className={`${logoBoxClass} rounded-xl bg-white p-1.5 shadow-md ring-2 ring-[#D32F2F]/25 flex items-center justify-center`}
+        >
+          {!logoError ? (
+            <img
+              src="/logo-pmr.png"
+              alt="Logo PMR"
+              onError={() => setLogoError(true)}
+              className="w-full h-full object-contain"
+            />
+          ) : (
+            <svg
+              viewBox="0 0 64 64"
+              aria-label="Logo PMR"
+              className="w-full h-full"
+            >
+              <circle
+                cx="32"
+                cy="32"
+                r="30"
+                fill="#FFF5F5"
+                stroke="#D32F2F"
+                strokeWidth="3"
+              />
+              <path
+                d="M26 14h12v12h12v12H38v12H26V38H14V26h12V14z"
+                fill="#D32F2F"
+              />
+            </svg>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function AdminSessionDetailPage() {
   const params = useParams();
   const router = useRouter();
   const sessionId = Number(params.id);
 
-  const currentUser = getUser();
+  const [currentUser, setCurrentUser] = useState<SessionAdminUser | null>(null);
   const isOwner = (currentUser?.role || '').toLowerCase() === 'owner';
 
   const [session, setSession] = useState<AdminSession | null>(null);
@@ -68,9 +146,15 @@ export default function AdminSessionDetailPage() {
   const [absent, setAbsent] = useState<AbsentMemberRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [autoRefresh, setAutoRefresh] = useState(true);
 
   const [memberSearch, setMemberSearch] = useState('');
-  const [copiedType, setCopiedType] = useState<'url' | 'token' | null>(null);
+  const [gradeFilter, setGradeFilter] = useState<GradeFilter>('ALL');
+  const [markingMemberId, setMarkingMemberId] = useState<string | null>(null);
+
+  const [copiedType, setCopiedType] = useState<'url' | 'token' | 'absent' | null>(
+    null
+  );
   const [qrFullscreen, setQrFullscreen] = useState(false);
 
   const [closeModalOpen, setCloseModalOpen] = useState(false);
@@ -78,6 +162,10 @@ export default function AdminSessionDetailPage() {
 
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    setCurrentUser(getUser() as SessionAdminUser | null);
+  }, []);
 
   const handleUnauthorized = useCallback(
     (err: unknown): boolean => {
@@ -111,9 +199,11 @@ export default function AdminSessionDetailPage() {
         setQrToken(res.qr_token);
         setPresent((res.present || []) as PresentRow[]);
         setAbsent((res.absent || []) as AbsentMemberRow[]);
-      } catch (e: any) {
+      } catch (e: unknown) {
         if (handleUnauthorized(e)) return;
-        toast.error(e?.message || 'Gagal memuat detail sesi');
+        if (!silent) {
+          toast.error(getErrorMessage(e, 'Gagal memuat detail sesi'));
+        }
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -126,6 +216,54 @@ export default function AdminSessionDetailPage() {
     fetchDetail(false);
   }, [fetchDetail]);
 
+  const isOpen = session?.status === 'OPEN';
+
+  // Auto-refresh setiap 15 detik selama sesi masih OPEN
+  useEffect(() => {
+    if (!isOpen || !autoRefresh) return;
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchDetail(true);
+      }
+    }, 15000);
+    return () => window.clearInterval(interval);
+  }, [isOpen, autoRefresh, fetchDetail]);
+
+  // Tutup modal fullscreen dengan tombol Escape
+  useEffect(() => {
+    if (!qrFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setQrFullscreen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [qrFullscreen]);
+
+  const handleManualAttendance = async (
+    member: AbsentMemberRow,
+    status: 'HADIR' | 'IZIN' | 'SAKIT'
+  ) => {
+    const memberIdStr = String(member.id);
+    if (markingMemberId) return;
+
+    setMarkingMemberId(memberIdStr);
+    try {
+      await api.markAdminManualAttendance(sessionId, {
+        member_id: member.id,
+        status_kehadiran: status,
+        keterangan: `Dicatat manual oleh ${currentUser?.nama || 'Admin'}`,
+      });
+      toast.success(`${member.nama || 'Anggota'} dicatat sebagai ${status}`);
+      await fetchDetail(true);
+    } catch (e: unknown) {
+      if (!handleUnauthorized(e)) {
+        toast.error(getErrorMessage(e, 'Gagal mencatat kehadiran manual'));
+      }
+    } finally {
+      setMarkingMemberId(null);
+    }
+  };
+
   const confirmCloseSession = async () => {
     setClosing(true);
     try {
@@ -134,9 +272,9 @@ export default function AdminSessionDetailPage() {
       setCloseModalOpen(false);
       setQrFullscreen(false);
       fetchDetail(true);
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (!handleUnauthorized(e)) {
-        toast.error(e?.message || 'Gagal menutup sesi');
+        toast.error(getErrorMessage(e, 'Gagal menutup sesi'));
       }
     } finally {
       setClosing(false);
@@ -150,9 +288,9 @@ export default function AdminSessionDetailPage() {
       toast.success('Sesi absensi berhasil dihapus');
       setDeleteModalOpen(false);
       router.replace('/admin/sessions');
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (!handleUnauthorized(e)) {
-        toast.error(e?.message || 'Gagal menghapus sesi');
+        toast.error(getErrorMessage(e, 'Gagal menghapus sesi'));
       }
       setDeleting(false);
     }
@@ -160,32 +298,40 @@ export default function AdminSessionDetailPage() {
 
   const filteredPresent = useMemo(() => {
     const q = memberSearch.toLowerCase().trim();
-    if (!q) return present;
     return present.filter((r) => {
+      if (gradeFilter !== 'ALL' && extractGrade(r.members?.kelas) !== gradeFilter) {
+        return false;
+      }
+      if (!q) return true;
       const nama = (r.members?.nama || '').toLowerCase();
       const nis = (r.members?.nis || '').toLowerCase();
       const kelas = (r.members?.kelas || '').toLowerCase();
       return nama.includes(q) || nis.includes(q) || kelas.includes(q);
     });
-  }, [present, memberSearch]);
+  }, [present, memberSearch, gradeFilter]);
 
   const filteredAbsent = useMemo(() => {
     const q = memberSearch.toLowerCase().trim();
-    if (!q) return absent;
     return absent.filter((m) => {
+      if (gradeFilter !== 'ALL' && extractGrade(m.kelas) !== gradeFilter) {
+        return false;
+      }
+      if (!q) return true;
       const nama = (m.nama || '').toLowerCase();
       const nis = (m.nis || '').toLowerCase();
       const kelas = (m.kelas || '').toLowerCase();
       return nama.includes(q) || nis.includes(q) || kelas.includes(q);
     });
-  }, [absent, memberSearch]);
+  }, [absent, memberSearch, gradeFilter]);
 
   const stats = useMemo(() => {
     const totalMembers = present.length + absent.length;
     const lateCount = present.filter(
       (r) => (r.status_kehadiran || '').toUpperCase() === 'TERLAMBAT'
     ).length;
-    const onTimeCount = present.length - lateCount;
+    const onTimeCount = present.filter(
+      (r) => (r.status_kehadiran || 'HADIR').toUpperCase() === 'HADIR'
+    ).length;
     const rate =
       totalMembers > 0 ? Math.round((present.length / totalMembers) * 100) : 0;
 
@@ -197,19 +343,31 @@ export default function AdminSessionDetailPage() {
     };
   }, [present, absent]);
 
-  const handleCopy = async (text: string, type: 'url' | 'token') => {
+  const handleCopy = async (text: string, type: 'url' | 'token' | 'absent') => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedType(type);
-      toast.success(
-        type === 'url'
-          ? 'Link scan disalin ke clipboard'
-          : 'Token QR disalin ke clipboard'
-      );
-      setTimeout(() => setCopiedType(null), 2200);
+      const messages: Record<'url' | 'token' | 'absent', string> = {
+        url: 'Link scan disalin ke clipboard',
+        token: 'Token QR disalin ke clipboard',
+        absent: 'Daftar anggota belum hadir disalin ke clipboard',
+      };
+      toast.success(messages[type]);
+      window.setTimeout(() => setCopiedType(null), 2200);
     } catch {
       toast.error('Gagal menyalin ke clipboard');
     }
+  };
+
+  const handleCopyAbsentList = () => {
+    if (!session || filteredAbsent.length === 0) return;
+    const gradeLabel =
+      gradeFilter !== 'ALL' ? ` (Kelas ${gradeFilter})` : '';
+    const header = `*REKAP BELUM ABSEN${gradeLabel} — ${session.nama_kegiatan.toUpperCase()}*\nTanggal: ${formatWitaDate(session.tanggal_kegiatan)}\n\n`;
+    const lines = filteredAbsent
+      .map((m, i) => `${i + 1}. ${m.nama || '-'} (${m.kelas || '-'})`)
+      .join('\n');
+    handleCopy(`${header}${lines}`, 'absent');
   };
 
   const handleExportSessionExcel = () => {
@@ -274,22 +432,33 @@ export default function AdminSessionDetailPage() {
 
   if (loading) {
     return (
-      <div className="py-16 text-center">
-        <Loader2 className="animate-spin mx-auto text-[#D32F2F]" size={32} />
+      <div className="space-y-5 animate-pulse">
+        <div className="h-14 rounded-2xl bg-slate-200/80 dark:bg-slate-800/80" />
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="h-24 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800" />
+          <div className="h-24 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800" />
+          <div className="h-24 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800" />
+          <div className="h-24 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800" />
+        </div>
+        <div className="h-52 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800" />
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div className="h-72 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800" />
+          <div className="h-72 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800" />
+        </div>
       </div>
     );
   }
 
   if (!session) {
     return (
-      <div className="text-center py-12 bg-white dark:bg-[#330C0F] rounded-3xl border border-slate-200/80 dark:border-red-900/60 p-6">
-        <p className="text-sm font-semibold text-slate-600 dark:text-red-100">
+      <div className="text-center py-12 bg-white/95 dark:bg-slate-900/95 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-6">
+        <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
           Sesi absensi tidak ditemukan.
         </p>
         <button
           type="button"
           onClick={() => router.push('/admin/sessions')}
-          className="mt-3 inline-flex items-center gap-1.5 text-xs font-bold text-[#D32F2F] dark:text-red-300 underline"
+          className="mt-3 inline-flex items-center gap-1.5 text-xs font-bold text-[#D32F2F] dark:text-red-400 underline"
         >
           <ArrowLeft size={14} />
           <span>Kembali ke daftar sesi</span>
@@ -298,15 +467,19 @@ export default function AdminSessionDetailPage() {
     );
   }
 
-  const isOpen = session.status === 'OPEN';
   const scanUrl = qrToken
-    ? `https://pmr-attendance.vercel.app/absensi/scan?token=${qrToken}`
-    : '';
-  const qrImageUrl = qrToken
-    ? `https://api.qrserver.com/v1/create-qr-code/?size=320x320&data=${encodeURIComponent(
+    ? `https://pmr-attendance.vercel.app/absensi/scan?token=${encodeURIComponent(
         qrToken
       )}`
     : '';
+  // ecc=H (High Error Correction 30%) wajib agar QR dengan logo PMR di tengah tetap mudah dipindai
+  const qrImageUrl = scanUrl
+    ? `https://api.qrserver.com/v1/create-qr-code/?size=360x360&ecc=H&margin=6&data=${encodeURIComponent(
+        scanUrl
+      )}`
+    : '';
+
+  const hasActiveFilter = Boolean(memberSearch.trim() || gradeFilter !== 'ALL');
 
   return (
     <div className="space-y-6">
@@ -316,7 +489,7 @@ export default function AdminSessionDetailPage() {
           <Link
             href="/admin/sessions"
             aria-label="Kembali ke daftar sesi"
-            className="p-2.5 rounded-xl bg-white dark:bg-[#330C0F] border border-slate-200 dark:border-red-900/60 text-slate-700 dark:text-red-100 hover:border-[#D32F2F] shrink-0 transition"
+            className="p-2.5 rounded-xl bg-white/95 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-[#D32F2F] dark:hover:border-red-500 hover:text-[#D32F2F] dark:hover:text-red-400 shrink-0 transition"
           >
             <ArrowLeft size={16} />
           </Link>
@@ -329,26 +502,26 @@ export default function AdminSessionDetailPage() {
                 className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
                   isOpen
                     ? 'bg-emerald-100 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800/60'
-                    : 'bg-slate-200 text-slate-700 dark:bg-red-950 dark:text-red-200/80'
+                    : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
                 }`}
               >
                 {session.status}
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-red-200/75 mt-1">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400 mt-1">
               <span className="inline-flex items-center gap-1">
-                <Calendar size={12} className="text-[#D32F2F]" />
+                <Calendar size={12} className="text-[#D32F2F] dark:text-red-400" />
                 <span>{formatWitaDate(session.tanggal_kegiatan)}</span>
               </span>
               {session.waktu_mulai && (
                 <span className="inline-flex items-center gap-1">
-                  <Clock size={12} className="text-[#D32F2F]" />
+                  <Clock size={12} className="text-[#D32F2F] dark:text-red-400" />
                   <span>{session.waktu_mulai.slice(0, 5)} WITA</span>
                 </span>
               )}
               {session.lokasi && (
                 <span className="inline-flex items-center gap-1">
-                  <MapPin size={12} className="text-slate-400" />
+                  <MapPin size={12} className="text-slate-400 dark:text-slate-500" />
                   <span>{session.lokasi}</span>
                 </span>
               )}
@@ -357,11 +530,34 @@ export default function AdminSessionDetailPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {isOpen && (
+            <button
+              type="button"
+              onClick={() => setAutoRefresh((v) => !v)}
+              title="Pembaruan otomatis setiap 15 detik"
+              className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-bold transition ${
+                autoRefresh
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-white/95 dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <Radio
+                size={13}
+                className={
+                  autoRefresh
+                    ? 'animate-pulse text-emerald-600 dark:text-emerald-400'
+                    : ''
+                }
+              />
+              <span>{autoRefresh ? 'Live 15d' : 'Auto Off'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             disabled={refreshing}
             onClick={() => fetchDetail(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#330C0F] border border-slate-200 dark:border-red-900/60 text-xs font-bold text-slate-700 dark:text-red-100 hover:border-[#D32F2F] disabled:opacity-50 transition"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/95 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-[#D32F2F] dark:hover:border-red-500 disabled:opacity-50 transition"
           >
             <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
             <span>Refresh</span>
@@ -370,7 +566,7 @@ export default function AdminSessionDetailPage() {
           <button
             type="button"
             onClick={handleExportSessionExcel}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#330C0F] border border-slate-200 dark:border-red-900/60 text-xs font-bold text-slate-700 dark:text-red-100 hover:border-[#D32F2F] transition"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/95 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-[#D32F2F] dark:hover:border-red-500 transition"
           >
             <Download size={14} />
             <span>Export Excel</span>
@@ -392,7 +588,7 @@ export default function AdminSessionDetailPage() {
               type="button"
               onClick={() => setDeleteModalOpen(true)}
               title="Hapus Sesi (Khusus Owner)"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-red-100/80 dark:bg-red-950 text-[#D32F2F] dark:text-red-200 hover:bg-[#D32F2F] hover:text-white text-xs font-bold transition"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200/70 dark:border-red-900/50 text-[#D32F2F] dark:text-red-300 hover:bg-[#D32F2F] hover:text-white dark:hover:bg-[#D32F2F] dark:hover:text-white text-xs font-bold transition"
             >
               <Trash2 size={14} />
               <span>Hapus</span>
@@ -403,17 +599,17 @@ export default function AdminSessionDetailPage() {
 
       {/* Ringkasan Kehadiran Sesi */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <div className="bg-white dark:bg-[#330C0F] rounded-2xl border border-slate-200/80 dark:border-red-900/60 p-4">
-          <p className="text-[11px] font-bold text-slate-500 dark:text-red-200/70">
-            Total Hadir
+        <div className="bg-white/95 dark:bg-slate-900/95 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 shadow-2xs">
+          <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+            Total Hadir / Izin
           </p>
           <p className="text-2xl font-extrabold font-mono text-emerald-600 dark:text-emerald-400 mt-1">
             {present.length}
-            <span className="text-xs font-normal text-slate-400 ml-1">
+            <span className="text-xs font-normal text-slate-400 dark:text-slate-500 ml-1">
               / {stats.totalMembers}
             </span>
           </p>
-          <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-red-950 overflow-hidden mt-2">
+          <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden mt-2">
             <div
               className="h-full bg-emerald-500 rounded-full transition-all duration-500"
               style={{ width: `${stats.rate}%` }}
@@ -421,56 +617,57 @@ export default function AdminSessionDetailPage() {
           </div>
         </div>
 
-        <div className="bg-white dark:bg-[#330C0F] rounded-2xl border border-slate-200/80 dark:border-red-900/60 p-4">
-          <p className="text-[11px] font-bold text-slate-500 dark:text-red-200/70">
+        <div className="bg-white/95 dark:bg-slate-900/95 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 shadow-2xs">
+          <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
             Tepat Waktu
           </p>
           <p className="text-2xl font-extrabold font-mono text-slate-900 dark:text-white mt-1">
             {stats.onTimeCount}
           </p>
-          <p className="text-[11px] text-slate-400 dark:text-red-200/55 mt-1">
+          <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
             Status HADIR
           </p>
         </div>
 
-        <div className="bg-white dark:bg-[#330C0F] rounded-2xl border border-slate-200/80 dark:border-red-900/60 p-4">
-          <p className="text-[11px] font-bold text-slate-500 dark:text-red-200/70">
+        <div className="bg-white/95 dark:bg-slate-900/95 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 shadow-2xs">
+          <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
             Terlambat
           </p>
           <p className="text-2xl font-extrabold font-mono text-amber-600 dark:text-amber-400 mt-1">
             {stats.lateCount}
           </p>
-          <p className="text-[11px] text-slate-400 dark:text-red-200/55 mt-1">
+          <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
             Melewati batas waktu
           </p>
         </div>
 
-        <div className="bg-white dark:bg-[#330C0F] rounded-2xl border border-slate-200/80 dark:border-red-900/60 p-4">
-          <p className="text-[11px] font-bold text-slate-500 dark:text-red-200/70">
+        <div className="bg-white/95 dark:bg-slate-900/95 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 shadow-2xs">
+          <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
             Belum / Tidak Hadir
           </p>
           <p className="text-2xl font-extrabold font-mono text-[#D32F2F] dark:text-red-400 mt-1">
             {absent.length}
           </p>
-          <p className="text-[11px] text-slate-400 dark:text-red-200/55 mt-1">
-            Persentase hadir: {stats.rate}%
+          <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
+            Persentase tercatat: {stats.rate}%
           </p>
         </div>
       </div>
 
       {/* QR Code Card saat Sesi Aktif */}
       {isOpen && qrToken && (
-        <div className="bg-white dark:bg-[#330C0F] rounded-3xl p-6 border border-slate-200/80 dark:border-red-900/60 flex flex-col sm:flex-row items-center gap-6">
+        <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-3xl p-6 border border-slate-200/80 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row items-center gap-6">
           <div className="bg-white p-3 rounded-2xl border-2 border-[#D32F2F] shadow-sm shrink-0">
-            <img
-              src={qrImageUrl}
+            <QrWithCenterLogo
+              qrImageUrl={qrImageUrl}
               alt="QR Code Sesi Absensi"
-              className="w-44 h-44 object-contain"
+              sizeClass="w-44 h-44"
+              logoBoxClass="w-11 h-11"
             />
           </div>
 
           <div className="space-y-2.5 text-center sm:text-left min-w-0 flex-1">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-50 dark:bg-red-950/80 border border-red-200/70 dark:border-red-800/60 text-[#D32F2F] dark:text-red-200 text-[11px] font-extrabold">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-50 dark:bg-red-950/70 border border-red-200/70 dark:border-red-900/60 text-[#D32F2F] dark:text-red-300 text-[11px] font-extrabold">
               <QrCode size={12} />
               <span>SCAN UNTUK ABSENSI</span>
             </div>
@@ -478,23 +675,24 @@ export default function AdminSessionDetailPage() {
             <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
               Tampilkan QR Code ini kepada Anggota
             </h2>
-            <p className="text-xs text-slate-500 dark:text-red-200/75 max-w-lg leading-relaxed">
-              Anggota dapat membuka menu <b>Scan QR</b> di portal PMR Attendance
-              atau memasukkan kode token manual{' '}
-              <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#230709] font-mono font-bold text-[#D32F2F] dark:text-red-300">
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-lg leading-relaxed">
+              Anggota dapat memindai QR langsung dari kamera HP atau menu{' '}
+              <b className="text-slate-700 dark:text-slate-200">Scan QR</b> di portal PMR Attendance, maupun memasukkan kode
+              token manual{' '}
+              <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 font-mono font-bold text-[#D32F2F] dark:text-red-300">
                 {qrToken}
-              </code>{' '}
-              untuk mencatat kehadiran.
+              </code>
+              .
             </p>
 
             <div className="pt-1 flex flex-wrap justify-center sm:justify-start gap-2">
               <button
                 type="button"
                 onClick={() => handleCopy(scanUrl, 'url')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-50 dark:bg-red-950 text-[#D32F2F] dark:text-red-200 text-xs font-bold hover:bg-red-100 dark:hover:bg-red-900 transition"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200/70 dark:border-red-900/50 text-[#D32F2F] dark:text-red-300 text-xs font-bold hover:bg-red-100 dark:hover:bg-red-950 transition"
               >
                 {copiedType === 'url' ? (
-                  <Check size={13} className="text-emerald-600" />
+                  <Check size={13} className="text-emerald-600 dark:text-emerald-400" />
                 ) : (
                   <Copy size={13} />
                 )}
@@ -506,10 +704,10 @@ export default function AdminSessionDetailPage() {
               <button
                 type="button"
                 onClick={() => handleCopy(qrToken, 'token')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-[#230709] border border-slate-200 dark:border-red-900/60 text-slate-700 dark:text-red-100 text-xs font-bold hover:border-[#D32F2F] transition"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold hover:border-[#D32F2F] dark:hover:border-red-500 transition"
               >
                 {copiedType === 'token' ? (
-                  <Check size={13} className="text-emerald-600" />
+                  <Check size={13} className="text-emerald-600 dark:text-emerald-400" />
                 ) : (
                   <Copy size={13} />
                 )}
@@ -531,46 +729,76 @@ export default function AdminSessionDetailPage() {
         </div>
       )}
 
-      {/* Filter Pencarian Peserta */}
-      <div className="relative max-w-md">
-        <Search
-          size={15}
-          className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
-        />
-        <input
-          type="text"
-          value={memberSearch}
-          onChange={(e) => setMemberSearch(e.target.value)}
-          placeholder="Cari nama, NIS, atau kelas anggota..."
-          className="w-full pl-9 pr-8 py-2.5 rounded-xl bg-white dark:bg-[#330C0F] border border-slate-200/80 dark:border-red-900/60 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
-        />
-        {memberSearch && (
-          <button
-            type="button"
-            onClick={() => setMemberSearch('')}
-            aria-label="Hapus pencarian"
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-red-200"
-          >
-            <X size={14} />
-          </button>
-        )}
+      {/* Filter Kelas & Pencarian Peserta */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { key: 'ALL', label: 'Semua Kelas' },
+              { key: 'X', label: 'Kelas X' },
+              { key: 'XI', label: 'Kelas XI' },
+              { key: 'XII', label: 'Kelas XII' },
+            ] as { key: GradeFilter; label: string }[]
+          ).map((tab) => {
+            const active = gradeFilter === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setGradeFilter(tab.key)}
+                className={`px-3 py-2 rounded-xl text-xs font-bold transition ${
+                  active
+                    ? 'bg-[#D32F2F] text-white shadow-2xs'
+                    : 'bg-white/95 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-[#D32F2F] dark:hover:border-red-500'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="relative w-full sm:w-72">
+          <Search
+            size={15}
+            className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500"
+          />
+          <input
+            type="text"
+            value={memberSearch}
+            onChange={(e) => setMemberSearch(e.target.value)}
+            placeholder="Cari nama, NIS, atau kelas..."
+            className="w-full pl-9 pr-8 py-2.5 rounded-xl bg-white/95 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] dark:focus:border-red-500 transition"
+          />
+          {memberSearch && (
+            <button
+              type="button"
+              onClick={() => setMemberSearch('')}
+              aria-label="Hapus pencarian"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Dua Kolom: Hadir & Tidak Hadir */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Daftar Hadir */}
-        <div className="bg-white dark:bg-[#330C0F] rounded-2xl border border-slate-200/80 dark:border-red-900/60 overflow-hidden">
-          <div className="px-5 py-3.5 bg-emerald-50/70 dark:bg-emerald-950/35 border-b border-slate-100 dark:border-red-900/40 flex items-center justify-between">
+        <div className="bg-white/95 dark:bg-slate-900/95 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden shadow-2xs">
+          <div className="px-5 py-3.5 bg-emerald-50/70 dark:bg-emerald-950/35 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
             <span className="font-extrabold text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
-              <CheckCircle2 size={15} /> Sudah Hadir ({filteredPresent.length}
-              {memberSearch ? ` / ${present.length}` : ''})
+              <CheckCircle2 size={15} /> Sudah Hadir / Tercatat (
+              {filteredPresent.length}
+              {hasActiveFilter ? ` / ${present.length}` : ''})
             </span>
           </div>
-          <div className="divide-y divide-slate-100 dark:divide-red-900/40 max-h-96 overflow-y-auto">
+          <div className="divide-y divide-slate-100 dark:divide-slate-800/80 max-h-96 overflow-y-auto">
             {filteredPresent.length === 0 ? (
-              <p className="p-6 text-center text-xs text-slate-400 dark:text-red-200/60">
-                {memberSearch
-                  ? 'Tidak ada anggota hadir yang cocok dengan pencarian.'
+              <p className="p-6 text-center text-xs text-slate-400 dark:text-slate-500">
+                {hasActiveFilter
+                  ? 'Tidak ada anggota hadir yang cocok dengan filter aktif.'
                   : 'Belum ada yang absen.'}
               </p>
             ) : (
@@ -581,13 +809,13 @@ export default function AdminSessionDetailPage() {
                 return (
                   <div
                     key={r.id}
-                    className="px-5 py-3 flex items-center justify-between gap-3 text-xs hover:bg-emerald-50/20 dark:hover:bg-emerald-950/20 transition-colors"
+                    className="px-5 py-3 flex items-center justify-between gap-3 text-xs hover:bg-emerald-50/20 dark:hover:bg-slate-800/45 transition-colors"
                   >
                     <div className="min-w-0">
                       <p className="font-bold text-slate-900 dark:text-white truncate">
                         {r.members?.nama || '-'}
                       </p>
-                      <p className="text-[11px] text-slate-500 dark:text-red-200/70">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
                         {r.members?.nis || '-'} • {r.members?.kelas || '-'}
                       </p>
                     </div>
@@ -601,7 +829,7 @@ export default function AdminSessionDetailPage() {
                         {statusUpper}
                       </span>
                       {r.waktu_absen && (
-                        <p className="text-[10px] font-mono text-slate-400 dark:text-red-200/60 mt-0.5">
+                        <p className="text-[10px] font-mono text-slate-400 dark:text-slate-500 mt-0.5">
                           {formatWitaTime(r.waktu_absen)} WITA
                         </p>
                       )}
@@ -613,40 +841,95 @@ export default function AdminSessionDetailPage() {
           </div>
         </div>
 
-        {/* Daftar Tidak Hadir */}
-        <div className="bg-white dark:bg-[#330C0F] rounded-2xl border border-slate-200/80 dark:border-red-900/60 overflow-hidden">
-          <div className="px-5 py-3.5 bg-red-50/70 dark:bg-red-950/50 border-b border-slate-100 dark:border-red-900/40 flex items-center justify-between">
+        {/* Daftar Tidak Hadir + Aksi Catat Manual */}
+        <div className="bg-white/95 dark:bg-slate-900/95 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden shadow-2xs">
+          <div className="px-5 py-3.5 bg-red-50/70 dark:bg-red-950/35 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
             <span className="font-extrabold text-xs text-[#D32F2F] dark:text-red-300 flex items-center gap-1.5">
               <UserX size={15} /> Belum / Tidak Hadir ({filteredAbsent.length}
-              {memberSearch ? ` / ${absent.length}` : ''})
+              {hasActiveFilter ? ` / ${absent.length}` : ''})
             </span>
+
+            {filteredAbsent.length > 0 && (
+              <button
+                type="button"
+                onClick={handleCopyAbsentList}
+                title="Salin daftar untuk dikirim ke grup WhatsApp"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-red-200/80 dark:border-red-900/60 text-[10px] font-bold text-[#D32F2F] dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950 transition"
+              >
+                {copiedType === 'absent' ? (
+                  <Check size={11} className="text-emerald-600 dark:text-emerald-400" />
+                ) : (
+                  <Copy size={11} />
+                )}
+                <span>
+                  {copiedType === 'absent' ? 'Tersalin' : 'Salin Daftar WA'}
+                </span>
+              </button>
+            )}
           </div>
-          <div className="divide-y divide-slate-100 dark:divide-red-900/40 max-h-96 overflow-y-auto">
+          <div className="divide-y divide-slate-100 dark:divide-slate-800/80 max-h-96 overflow-y-auto">
             {filteredAbsent.length === 0 ? (
-              <p className="p-6 text-center text-xs text-slate-400 dark:text-red-200/60">
-                {memberSearch
-                  ? 'Tidak ada anggota belum hadir yang cocok dengan pencarian.'
+              <p className="p-6 text-center text-xs text-slate-400 dark:text-slate-500">
+                {hasActiveFilter
+                  ? 'Tidak ada anggota belum hadir yang cocok dengan filter aktif.'
                   : 'Semua anggota aktif hadir!'}
               </p>
             ) : (
-              filteredAbsent.map((m) => (
-                <div
-                  key={m.id}
-                  className="px-5 py-3 flex items-center justify-between gap-3 text-xs hover:bg-red-50/20 dark:hover:bg-red-950/20 transition-colors"
-                >
-                  <div className="min-w-0">
-                    <p className="font-bold text-slate-900 dark:text-white truncate">
-                      {m.nama || '-'}
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-red-200/70">
-                      {m.nis || '-'} • {m.kelas || '-'}
-                    </p>
+              filteredAbsent.map((m) => {
+                const isRowMarking = markingMemberId === String(m.id);
+                return (
+                  <div
+                    key={m.id}
+                    className="px-5 py-3 flex items-center justify-between gap-3 text-xs hover:bg-red-50/20 dark:hover:bg-slate-800/45 transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-900 dark:text-white truncate">
+                        {m.nama || '-'}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {m.nis || '-'} • {m.kelas || '-'}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {isRowMarking ? (
+                        <Loader2
+                          size={14}
+                          className="animate-spin text-[#D32F2F] dark:text-red-400 mx-2"
+                        />
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleManualAttendance(m, 'HADIR')}
+                            title="Catat hadir manual"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/60 text-[10px] font-bold hover:bg-emerald-600 hover:text-white transition"
+                          >
+                            <UserCheck size={11} />
+                            <span>Hadir</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleManualAttendance(m, 'IZIN')}
+                            title="Catat izin"
+                            className="px-2 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 border border-sky-200/70 dark:border-sky-800/60 text-[10px] font-bold hover:bg-sky-600 hover:text-white transition"
+                          >
+                            Izin
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleManualAttendance(m, 'SAKIT')}
+                            title="Catat sakit"
+                            className="px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-800/60 text-[10px] font-bold hover:bg-amber-600 hover:text-white transition"
+                          >
+                            Sakit
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
-                  <span className="px-2 py-0.5 rounded-md bg-red-50 dark:bg-red-950 text-[#D32F2F] dark:text-red-300 border border-red-200/60 dark:border-red-800/60 text-[10px] font-bold shrink-0">
-                    ALPA / BELUM
-                  </span>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
@@ -659,46 +942,52 @@ export default function AdminSessionDetailPage() {
           onClick={() => setQrFullscreen(false)}
         >
           <div
-            className="relative w-full max-w-md bg-white dark:bg-[#330C0F] rounded-3xl border border-slate-200 dark:border-red-900/70 p-6 sm:p-8 text-center shadow-2xl space-y-4"
+            className="relative w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8 text-center shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <button
               type="button"
               onClick={() => setQrFullscreen(false)}
               aria-label="Tutup tampilan layar penuh"
-              className="absolute right-4 top-4 p-2 rounded-xl bg-slate-100 dark:bg-red-950 text-slate-600 dark:text-red-200 hover:bg-red-100 hover:text-[#D32F2F] transition"
+              className="absolute right-4 top-4 p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-red-50 hover:text-[#D32F2F] dark:hover:text-red-400 transition"
             >
               <X size={18} />
             </button>
 
-            <OrgLogos size="md" />
+            {/* Baris Logo Organisasi Terpisah dengan Latar Putih Permanen */}
+            <div className="pt-1 flex justify-center">
+              <div className="inline-flex items-center justify-center rounded-2xl bg-white px-4 py-2 shadow-xs border border-slate-200/80 dark:border-white/15">
+                <OrgLogos size="md" />
+              </div>
+            </div>
 
             <div>
-              <span className="inline-block px-3 py-1 rounded-full bg-red-50 dark:bg-red-950 text-[#D32F2F] dark:text-red-200 text-[11px] font-extrabold uppercase tracking-wider">
+              <span className="inline-block px-3 py-1 rounded-full bg-red-50 dark:bg-red-950/70 border border-red-200/70 dark:border-red-900/60 text-[#D32F2F] dark:text-red-300 text-[11px] font-extrabold uppercase tracking-wider">
                 Presensi PMR Wira SMKN 1 Pringgabaya
               </span>
               <h3 className="text-xl font-extrabold text-slate-900 dark:text-white mt-2">
                 {session.nama_kegiatan}
               </h3>
-              <p className="text-xs text-slate-500 dark:text-red-200/75 mt-0.5">
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 {formatWitaDate(session.tanggal_kegiatan)}
                 {session.lokasi ? ` • ${session.lokasi}` : ''}
               </p>
             </div>
 
             <div className="bg-white p-4 rounded-3xl border-4 border-[#D32F2F] inline-block shadow-md">
-              <img
-                src={qrImageUrl}
+              <QrWithCenterLogo
+                qrImageUrl={qrImageUrl}
                 alt="QR Code Layar Penuh"
-                className="w-64 h-64 sm:w-72 sm:h-72 object-contain"
+                sizeClass="w-64 h-64 sm:w-72 sm:h-72"
+                logoBoxClass="w-16 h-16"
               />
             </div>
 
-            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#230709] border border-slate-200/80 dark:border-red-900/60">
-              <p className="text-[11px] text-slate-500 dark:text-red-200/70">
+            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 Kode Token Manual:
               </p>
-              <p className="text-lg font-mono font-extrabold tracking-widest text-[#D32F2F] dark:text-red-300 mt-0.5">
+              <p className="text-lg font-mono font-extrabold tracking-widest text-[#D32F2F] dark:text-red-400 mt-0.5">
                 {qrToken}
               </p>
             </div>
@@ -722,7 +1011,7 @@ export default function AdminSessionDetailPage() {
       <ConfirmModal
         open={deleteModalOpen}
         title="Hapus Sesi Absensi Permanen?"
-        detailBadge={`#${session.id} • ${session.nama_kegiatan} (${session.tanggal_kegiatan})`}
+        detailBadge={`#${session.id} • ${session.nama_kegiatan} (${formatWitaDate(session.tanggal_kegiatan)})`}
         description="Tindakan ini tidak dapat dibatalkan. Seluruh riwayat kehadiran anggota dan token QR yang terhubung dengan sesi ini akan ikut terhapus permanen."
         confirmText="Ya, Hapus Sesi"
         loading={deleting}

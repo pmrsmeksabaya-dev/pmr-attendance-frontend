@@ -1,10 +1,47 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { ArrowLeft, ArrowUpRight, Loader2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  Loader2,
+  Code2,
+  Home,
+  QrCode,
+  FileCheck2,
+  History,
+} from 'lucide-react';
 import { OrgLogos } from '@/components/OrgLogos';
+import { ThemeToggle } from '@/components/ThemeToggle';
+
+const NAV_ITEMS = [
+  {
+    href: '/absensi',
+    label: 'Beranda',
+    icon: Home,
+    exact: true,
+  },
+  {
+    href: '/absensi/scan',
+    label: 'Scan QR',
+    icon: QrCode,
+    exact: false,
+  },
+  {
+    href: '/absensi/izin',
+    label: 'Izin',
+    icon: FileCheck2,
+    exact: false,
+  },
+  {
+    href: '/absensi/history',
+    label: 'Riwayat',
+    icon: History,
+    exact: false,
+  },
+] as const;
 
 export default function AbsensiLayout({
   children,
@@ -18,28 +55,47 @@ export default function AbsensiLayout({
   const showBackButton = !isAuthPage && !isDashboardRoot;
 
   const [isDeparting, setIsDeparting] = useState(false);
+  const openTimerRef = useRef<number | null>(null);
+  const resetTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (openTimerRef.current) window.clearTimeout(openTimerRef.current);
+      if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
+    };
+  }, []);
 
   const handleGoToMainWeb = (e: React.MouseEvent<HTMLAnchorElement>) => {
     e.preventDefault();
     if (isDeparting) return;
 
     setIsDeparting(true);
-    setTimeout(() => {
+    openTimerRef.current = window.setTimeout(() => {
       window.open(
         'https://pmr-smeksabaya.vercel.app',
         '_blank',
         'noopener,noreferrer'
       );
-      setTimeout(() => setIsDeparting(false), 600);
+      resetTimerRef.current = window.setTimeout(() => {
+        setIsDeparting(false);
+      }, 600);
     }, 320);
+  };
+
+  const isNavActive = (href: string, exact: boolean) => {
+    if (!pathname) return false;
+    if (exact) {
+      return pathname === href || pathname === `${href}/`;
+    }
+    return pathname.startsWith(href);
   };
 
   return (
     <div
-      className={`min-h-dvh flex flex-col relative overflow-x-clip ${
+      className={`min-h-dvh flex flex-col relative overflow-x-clip transition-colors duration-200 ${
         isAuthPage
-          ? 'bg-slate-50 dark:bg-[#230709]'
-          : 'bg-gradient-to-b from-slate-50 via-slate-50/90 to-red-50/30 dark:from-[#230709] dark:via-[#230709] dark:to-[#2D090C]'
+          ? 'bg-slate-50 dark:bg-slate-950'
+          : 'bg-gradient-to-b from-slate-50 via-slate-50/95 to-red-50/30 dark:from-slate-950 dark:via-slate-950 dark:to-slate-900'
       }`}
     >
       {/* Aksen cahaya halus di bagian atas (halaman non-autentikasi) */}
@@ -51,27 +107,27 @@ export default function AbsensiLayout({
       )}
 
       {/* Glassmorphism Header */}
-      <header className="sticky top-0 z-50 bg-gradient-to-r from-[#D32F2F]/95 via-red-700/95 to-red-900/95 backdrop-blur-md text-white shadow-lg shadow-red-950/15 border-b border-white/15">
-        <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+      <header className="sticky top-0 z-50 bg-gradient-to-r from-[#D32F2F]/95 via-red-700/95 to-red-900/95 backdrop-blur-md text-white shadow-lg shadow-red-950/15 border-b border-white/15 print:hidden">
+        <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
             {showBackButton && (
               <Link
                 href="/absensi"
-                className="p-2 rounded-xl bg-white/10 hover:bg-white/20 active:scale-95 ring-1 ring-white/20 transition-all shrink-0"
+                className="p-2 rounded-xl bg-white/12 hover:bg-white/22 active:scale-95 ring-1 ring-white/20 transition-all shrink-0"
                 aria-label="Kembali ke Beranda"
                 title="Kembali ke Beranda"
               >
-                <ArrowLeft size={18} />
+                <ArrowLeft size={17} />
               </Link>
             )}
 
-            {/* Tiga Logo Organisasi (SMKN 1 Pringgabaya, PMI, PMR Wira) + Judul */}
+            {/* Tiga Logo Organisasi (Wadah Putih Permanen) + Judul */}
             <Link
               href={isAuthPage ? '/absensi/login' : '/absensi'}
               className="flex items-center gap-2.5 group min-w-0"
             >
-              <div className="bg-white/15 backdrop-blur-sm px-2 py-1 rounded-full ring-1 ring-white/25 shadow-inner shrink-0 group-hover:bg-white/20 transition-colors">
-                <OrgLogos size="sm" shape="circle" />
+              <div className="bg-white/95 px-2.5 py-1 rounded-full ring-1 ring-white/40 shadow-xs shrink-0 group-hover:bg-white transition-colors">
+                <OrgLogos size="sm" shape="circle" inline />
               </div>
 
               <div className="min-w-0">
@@ -91,55 +147,137 @@ export default function AbsensiLayout({
             </Link>
           </div>
 
-          {/* Tautan Website Utama dengan Animasi Pergi */}
-          <a
-            href="https://pmr-smeksabaya.vercel.app"
-            onClick={handleGoToMainWeb}
-            className="group relative overflow-hidden inline-flex items-center gap-1.5 text-xs font-bold text-white bg-white/15 hover:bg-white hover:text-[#D32F2F] active:scale-95 px-3.5 py-1.5 rounded-full ring-1 ring-white/30 shadow-xs transition-all duration-300 shrink-0"
-          >
-            {/* Efek kilau (shimmer) melintas saat hover */}
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 -translate-x-full group-hover:translate-x-full transition-transform duration-700 ease-out bg-gradient-to-r from-transparent via-white/35 to-transparent"
-            />
+          {/* Navigasi Cepat Desktop */}
+          {!isAuthPage && (
+            <nav
+              aria-label="Navigasi Utama"
+              className="hidden md:flex items-center gap-1 bg-black/15 p-1 rounded-full border border-white/15"
+            >
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = isNavActive(item.href, item.exact);
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all ${
+                      active
+                        ? 'bg-white text-[#D32F2F] shadow-xs'
+                        : 'text-white/85 hover:text-white hover:bg-white/10'
+                    }`}
+                  >
+                    <Icon size={13} />
+                    <span>{item.label}</span>
+                  </Link>
+                );
+              })}
+            </nav>
+          )}
 
-            <span className="relative z-10">
-              {isDeparting ? (
-                'Membuka...'
-              ) : (
-                <>
-                  <span className="hidden sm:inline">Website Utama</span>
-                  <span className="sm:hidden">Web PMR</span>
-                </>
-              )}
-            </span>
-
-            {isDeparting ? (
-              <Loader2 size={13} className="relative z-10 animate-spin" />
-            ) : (
-              <ArrowUpRight
-                size={14}
-                className="relative z-10 transition-transform duration-300 ease-out group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Tautan Website Utama dengan Animasi Pergi */}
+            <a
+              href="https://pmr-smeksabaya.vercel.app"
+              onClick={handleGoToMainWeb}
+              className="group relative overflow-hidden inline-flex items-center gap-1.5 text-xs font-bold text-white bg-white/15 hover:bg-white hover:text-[#D32F2F] active:scale-95 px-3 sm:px-3.5 py-1.5 rounded-full ring-1 ring-white/30 shadow-xs transition-all duration-300 shrink-0"
+            >
+              {/* Efek kilau (shimmer) melintas saat hover */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 -translate-x-full group-hover:translate-x-full transition-transform duration-700 ease-out bg-gradient-to-r from-transparent via-white/35 to-transparent"
               />
-            )}
-          </a>
+
+              <span className="relative z-10">
+                {isDeparting ? (
+                  'Membuka...'
+                ) : (
+                  <>
+                    <span className="hidden sm:inline">Website Utama</span>
+                    <span className="sm:hidden">Web PMR</span>
+                  </>
+                )}
+              </span>
+
+              {isDeparting ? (
+                <Loader2 size={13} className="relative z-10 animate-spin" />
+              ) : (
+                <ArrowUpRight
+                  size={14}
+                  className="relative z-10 transition-transform duration-300 ease-out group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+                />
+              )}
+            </a>
+
+            <ThemeToggle />
+          </div>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="relative flex-1 w-full max-w-4xl mx-auto px-4 py-6 pb-16">
+      <main
+        className={`relative flex-1 w-full max-w-4xl mx-auto px-4 py-6 ${
+          isAuthPage ? 'pb-12' : 'pb-24 md:pb-16'
+        }`}
+      >
         {children}
       </main>
 
       {/* Glass Footer */}
-      <footer className="relative text-center text-xs text-slate-500 dark:text-red-200/70 py-4 px-4 border-t border-slate-200/70 dark:border-red-900/60 bg-white/80 dark:bg-[#330C0F]/85 backdrop-blur-sm">
-        <p className="font-semibold text-slate-700 dark:text-red-100">
+      <footer
+        className={`relative text-center text-xs text-slate-500 dark:text-slate-400 py-4 px-4 border-t border-slate-200/70 dark:border-slate-800 bg-white/80 dark:bg-slate-900/90 backdrop-blur-sm print:hidden ${
+          !isAuthPage ? 'pb-20 md:pb-4' : ''
+        }`}
+      >
+        <p className="font-semibold text-slate-700 dark:text-slate-200">
           © {new Date().getFullYear()} PMR Wira Unit SMKN 1 Pringgabaya
         </p>
-        <p className="text-[11px] text-slate-400 dark:text-red-200/55 mt-0.5">
+        <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">
           Sistem Absensi Digital Terintegrasi WhatsApp
         </p>
+        <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-100/90 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700 text-[10px] font-medium text-slate-500 dark:text-slate-300">
+          <Code2 size={11} className="text-[#D32F2F] dark:text-red-400" />
+          <span>Developed by</span>
+          <span className="font-mono font-extrabold tracking-wide text-[#D32F2F] dark:text-red-400">
+            KyyTech🖥️
+          </span>
+        </div>
       </footer>
+
+      {/* Mobile Bottom Navigation Bar (Khusus Halaman Terautentikasi) */}
+      {!isAuthPage && (
+        <nav
+          aria-label="Navigasi Cepat Mobile"
+          className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] dark:shadow-[0_-4px_20px_rgba(0,0,0,0.35)] pb-[env(safe-area-inset-bottom)] print:hidden"
+        >
+          <div className="max-w-md mx-auto grid grid-cols-4 gap-1 px-2 py-1.5">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = isNavActive(item.href, item.exact);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className={`flex flex-col items-center justify-center gap-1 py-1.5 px-2 rounded-2xl text-[11px] font-bold transition-all active:scale-95 ${
+                    active
+                      ? 'bg-red-50 dark:bg-red-950/60 text-[#D32F2F] dark:text-red-400'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Icon
+                    size={18}
+                    className={
+                      active
+                        ? 'text-[#D32F2F] dark:text-red-400'
+                        : 'text-slate-400 dark:text-slate-500'
+                    }
+                  />
+                  <span className="leading-none">{item.label}</span>
+                </Link>
+              );
+            })}
+          </div>
+        </nav>
+      )}
     </div>
   );
 }

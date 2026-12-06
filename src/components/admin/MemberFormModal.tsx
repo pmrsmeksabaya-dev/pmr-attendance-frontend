@@ -181,11 +181,11 @@ export function MemberFormModal({
     >
       <div
         aria-hidden="true"
-        className="fixed inset-0 bg-black/60 backdrop-blur-xs transition-opacity"
+        className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs transition-opacity"
         onClick={loading ? undefined : onClose}
       />
 
-      <div className="relative z-10 w-full sm:max-w-lg bg-white dark:bg-[#330C0F] rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-red-900/60 overflow-hidden max-h-[92dvh] flex flex-col animate-in fade-in zoom-in-95 duration-150">
+      <div className="relative z-10 w-full sm:max-w-lg bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200/80 overflow-hidden max-h-[92dvh] flex flex-col animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="bg-gradient-to-r from-[#D32F2F] to-red-800 px-5 py-4 text-white flex items-center justify-between shrink-0">
           <div>
@@ -213,7 +213,7 @@ export function MemberFormModal({
         <form onSubmit={handleSubmit} className="p-5 space-y-3.5 overflow-y-auto">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-red-100 mb-1">
+              <label className="block text-xs font-bold text-slate-700 mb-1">
                 NIS *
               </label>
               <input
@@ -229,12 +229,12 @@ export function MemberFormModal({
                   })
                 }
                 placeholder="Contoh: 241051"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-sm font-mono text-slate-900 dark:text-white disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white border border-slate-200 text-sm font-mono text-slate-900 disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-red-100 mb-1">
+              <label className="block text-xs font-bold text-slate-700 mb-1">
                 Angkatan *
               </label>
               <input
@@ -252,13 +252,13 @@ export function MemberFormModal({
                   })
                 }
                 placeholder="2026"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white border border-slate-200 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-red-100 mb-1">
+            <label className="block text-xs font-bold text-slate-700 mb-1">
               Nama Lengkap *
             </label>
             <input
@@ -268,13 +268,13 @@ export function MemberFormModal({
               value={form.nama}
               onChange={(e) => setForm({ ...form, nama: e.target.value })}
               placeholder="Nama lengkap siswa"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
             />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-red-100 mb-1">
+              <label className="block text-xs font-bold text-slate-700 mb-1">
                 Kelas *
               </label>
               <input
@@ -301,14 +301,14 @@ export function MemberFormModal({
                   }));
                 }}
                 placeholder="Contoh: XII-RPL 2"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
               />
             </div>
 
             <div>
-              <label className="flex items-center gap-1 text-xs font-bold text-slate-700 dark:text-red-100 mb-1">
+              <label className="flex items-center gap-1 text-xs font-bold text-slate-700 mb-1">
                 <span>Jurusan *</span>
-                <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#D32F2F] dark:text-red-300">
+                <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#D32F2F]">
                   <Sparkles size={10} /> Otomatis
                 </span>
               </label>
@@ -317,7 +317,7 @@ export function MemberFormModal({
                 disabled={loading}
                 value={form.jurusan}
                 onChange={(e) => setForm({ ...form, jurusan: e.target.value })}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
               >
                 <option value="">-- Pilih Jurusan --</option>
                 {hasCustomJurusan && (
@@ -333,9 +333,9 @@ export function MemberFormModal({
           </div>
 
           {kelasJurusanPreview && (
-            <p className="text-[11px] text-slate-500 dark:text-red-200/75 -mt-1.5">
+            <p className="text-[11px] text-slate-500 -mt-1.5">
               Tampilan profil:{' '}
-              <span className="font-semibold text-slate-800 dark:text-white">
+              <span className="font-semibold text-slate-800">
                 {kelasJurusanPreview}
               </span>
             </p>
@@ -343,7 +343,7 @@ export function MemberFormModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="flex items-center gap-1 text-xs font-bold text-slate-700 dark:text-red-100 mb-1">
+              <label className="flex items-center gap-1 text-xs font-bold text-slate-700 mb-1">
                 <Phone size={11} className="text-[#D32F2F]" />
                 <span>No. WhatsApp *</span>
               </label>
@@ -356,18 +356,18 @@ export function MemberFormModal({
                   setForm({ ...form, nomor_whatsapp: e.target.value })
                 }
                 placeholder="08314xxxxxxx / 628314..."
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white border border-slate-200 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
               />
               {form.nomor_whatsapp.trim() !== '' &&
                 normalizedWaPreview !== form.nomor_whatsapp.trim() && (
-                  <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono mt-1">
+                  <p className="text-[10px] text-emerald-600 font-mono mt-1">
                     Disimpan sebagai: {normalizedWaPreview}
                   </p>
                 )}
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-red-100 mb-1">
+              <label className="block text-xs font-bold text-slate-700 mb-1">
                 Jenis Kelamin
               </label>
               <select
@@ -379,7 +379,7 @@ export function MemberFormModal({
                     jenis_kelamin: e.target.value as 'L' | 'P',
                   })
                 }
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
               >
                 <option value="L">Laki-laki (L)</option>
                 <option value="P">Perempuan (P)</option>
@@ -389,7 +389,7 @@ export function MemberFormModal({
 
           {isEdit && (
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-red-100 mb-1">
+              <label className="block text-xs font-bold text-slate-700 mb-1">
                 Status Anggota
               </label>
               <select
@@ -404,7 +404,7 @@ export function MemberFormModal({
                       | 'ALUMNI',
                   })
                 }
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-red-950/50 border border-slate-200 dark:border-red-900/70 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
               >
                 <option value="AKTIF">AKTIF</option>
                 <option value="NONAKTIF">NONAKTIF</option>
@@ -418,7 +418,7 @@ export function MemberFormModal({
               type="button"
               disabled={loading}
               onClick={onClose}
-              className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-600 dark:text-red-200 hover:bg-slate-100 dark:hover:bg-red-950 disabled:opacity-50 transition"
+              className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 disabled:opacity-50 transition"
             >
               Batal
             </button>

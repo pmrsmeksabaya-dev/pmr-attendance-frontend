@@ -58,6 +58,14 @@ function resolvePortal(rawPortal: string | null): PortalType {
   return 'member';
 }
 
+function cleanMagicToken(rawToken: string | null): string {
+  const trimmed = (rawToken || '').trim();
+  if (!trimmed) return '';
+  const nestedMatch = trimmed.match(/[?&]token=([a-zA-Z0-9._-]+)/i);
+  if (nestedMatch?.[1]) return nestedMatch[1];
+  return trimmed.replace(/\s+/g, '');
+}
+
 function VerifyContent() {
   const router = useRouter();
   const params = useSearchParams();
@@ -73,7 +81,7 @@ function VerifyContent() {
   const hasVerifiedRef = useRef(false);
 
   useEffect(() => {
-    const cleanToken = (token || '').trim();
+    const cleanToken = cleanMagicToken(token);
     if (!cleanToken) {
       setStatus('error');
       setErrorMsg('Tautan verifikasi tidak lengkap atau token tidak ditemukan.');
@@ -86,89 +94,124 @@ function VerifyContent() {
     api
       .verifyMagic(cleanToken, portal)
       .then((res) => {
-        const role = (res.user.role || '').toLowerCase();
+        const rawRole = res.user.role || 'anggota';
+        const role = rawRole.toLowerCase();
+
         if (config.allowedRoles && !config.allowedRoles.includes(role)) {
           setStatus('error');
           setErrorMsg(
-            `Akses ditolak. Akun Anda berstatus "${res.user.role.toUpperCase()}", tidak memiliki izin untuk masuk ke ${config.label}.`
+            `Akses ditolak. Akun Anda berstatus "${rawRole.toUpperCase()}", tidak memiliki izin untuk masuk ke ${config.label}.`
           );
           return;
         }
 
+        const userPayload = res.user as {
+          member_id: string | number;
+          nama: string;
+          role: string;
+          kelas?: string;
+          jenis_kelamin?: string;
+          jabatan?: string;
+        };
+
         saveSession(res.jwt, {
-          member_id: res.user.member_id,
-          nama: res.user.nama,
-          role: res.user.role as any,
-        });
+          member_id: userPayload.member_id as never,
+          nama: userPayload.nama,
+          role: rawRole as never,
+          ...(userPayload.kelas ? { kelas: userPayload.kelas } : {}),
+          ...(userPayload.jenis_kelamin
+            ? { jenis_kelamin: userPayload.jenis_kelamin }
+            : {}),
+          ...(userPayload.jabatan ? { jabatan: userPayload.jabatan } : {}),
+        } as never);
+
         setUserName(res.user.nama);
         setStatus('success');
         toast.success(`Selamat datang, ${res.user.nama}!`);
-        setTimeout(() => {
-          router.replace(config.redirectPath);
-        }, 1000);
       })
-      .catch((e: any) => {
+      .catch((e: unknown) => {
         setStatus('error');
         setErrorMsg(
           e instanceof ApiError
             ? e.message
-            : e?.message ||
-                'Tautan sudah kedaluwarsa atau tidak valid. Silakan minta link baru via Bot WhatsApp.'
+            : e instanceof Error
+              ? e.message
+              : 'Tautan sudah kedaluwarsa atau tidak valid. Silakan minta link baru via Bot WhatsApp.'
         );
       });
-  }, [token, portal, config, router]);
+  }, [token, portal, config]);
+
+  // Redirect otomatis dengan cleanup timer saat verifikasi berhasil
+  useEffect(() => {
+    if (status !== 'success') return;
+    const timer = window.setTimeout(() => {
+      router.replace(config.redirectPath);
+    }, 1050);
+    return () => window.clearTimeout(timer);
+  }, [status, router, config.redirectPath]);
 
   return (
-    <div className="flex flex-col items-center justify-center min-h-[75vh] px-4 py-6">
-      <div className="w-full max-w-md bg-white/95 dark:bg-[#330C0F] backdrop-blur-md rounded-3xl shadow-xl shadow-slate-900/5 border border-slate-200/80 dark:border-red-900/60 p-6 sm:p-8 text-center">
-        {/* Tiga Logo Organisasi dengan Background Putih Permanen */}
-        <OrgLogos size="lg" className="mb-6" />
+    <div className="flex flex-col items-center justify-center min-h-[75vh] px-4 py-6 text-slate-900 dark:text-white">
+      <div className="relative overflow-hidden w-full max-w-md bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-3xl shadow-xl shadow-slate-900/5 dark:shadow-black/40 border border-slate-200/80 dark:border-slate-800 p-6 sm:p-8 text-center">
+        {/* Aksen Garis Atas Merah PMR */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-x-0 top-0 h-1.5 bg-gradient-to-r from-[#D32F2F] via-red-600 to-rose-700"
+        />
+
+        {/* Baris Logo Organisasi Terpisah di Atas Badge & Judul (Latar Putih Permanen) */}
+        <div className="pt-1 mb-5 flex justify-center">
+          <div className="inline-flex items-center justify-center rounded-2xl bg-white px-4 py-2.5 shadow-xs border border-slate-200/80 dark:border-white/15">
+            <OrgLogos size="lg" />
+          </div>
+        </div>
+
+        {/* Badge Identitas Portal */}
+        <div className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-red-50 dark:bg-red-950/70 border border-red-200/80 dark:border-red-900/60 text-[#D32F2F] dark:text-red-300 text-[11px] font-bold uppercase tracking-wider mb-5">
+          <ShieldCheck size={12} />
+          <span>{config.label}</span>
+        </div>
 
         {status === 'verifying' && (
-          <div className="py-3">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-50 dark:bg-red-950/80 border border-red-200/70 dark:border-red-800/60 text-[#D32F2F] dark:text-red-200 text-[11px] font-bold uppercase tracking-wider mb-4">
-              <ShieldCheck size={12} />
-              <span>{config.label}</span>
+          <div className="py-2">
+            <div className="w-16 h-16 rounded-2xl bg-red-50 dark:bg-red-950/60 border border-red-100 dark:border-red-900/60 flex items-center justify-center mx-auto mb-4">
+              <Loader2 className="w-8 h-8 text-[#D32F2F] dark:text-red-400 animate-spin" />
             </div>
-
-            <div className="w-16 h-16 rounded-2xl bg-red-50 dark:bg-red-950/80 border border-red-100 dark:border-red-800/60 flex items-center justify-center mx-auto mb-4">
-              <Loader2 className="w-8 h-8 text-[#D32F2F] animate-spin" />
-            </div>
-            <h2 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">
+            <h2 className="text-xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               Memverifikasi Tautan
             </h2>
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-red-200/75 mt-1.5">
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1.5">
               Menghubungkan sesi akun PMR Wira Anda...
             </p>
           </div>
         )}
 
         {status === 'success' && (
-          <div className="py-2">
+          <div className="py-1">
             <div className="w-16 h-16 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/70 dark:border-emerald-800/60 flex items-center justify-center mx-auto mb-4">
-              <CheckCircle2 className="w-9 h-9 text-emerald-500" />
+              <CheckCircle2 className="w-9 h-9 text-emerald-500 dark:text-emerald-400" />
             </div>
-            <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold mb-2">
+            <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-200/70 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold mb-2">
               <ShieldCheck size={12} />
-              <span>Terverifikasi • {config.label}</span>
+              <span>Akses Terverifikasi</span>
             </div>
-            <h2 className="text-xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+            <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               Login Berhasil
             </h2>
-            <p className="text-sm text-slate-600 dark:text-red-100/85 mt-1">
+            <p className="text-sm text-slate-600 dark:text-slate-300 mt-1.5">
               Selamat datang kembali,{' '}
               <span className="font-bold text-slate-900 dark:text-white">
                 {userName}
               </span>
               !
             </p>
-            <p className="text-xs text-slate-400 dark:text-red-200/60 mt-3">
+            <p className="text-xs text-slate-400 dark:text-slate-500 mt-3">
               Mengalihkan ke dashboard...
             </p>
 
             <Link
               href={config.redirectPath}
-              className="mt-5 w-full inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white py-3 px-4 rounded-2xl text-sm font-bold shadow-md shadow-emerald-600/20 transition-all"
+              className="mt-5 w-full inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white py-3.5 px-4 rounded-2xl text-sm font-bold shadow-md shadow-emerald-600/20 transition-all"
             >
               <span>Lanjut ke Dashboard</span>
               <ArrowRight size={16} />
@@ -177,36 +220,50 @@ function VerifyContent() {
         )}
 
         {status === 'error' && (
-          <div className="py-2">
-            <div className="w-16 h-16 rounded-2xl bg-red-50 dark:bg-red-950/80 border border-red-200/70 dark:border-red-800/60 flex items-center justify-center mx-auto mb-4">
-              <XCircle className="w-9 h-9 text-red-500" />
+          <div className="py-1">
+            <div className="w-16 h-16 rounded-2xl bg-red-50 dark:bg-red-950/60 border border-red-200/70 dark:border-red-900/60 flex items-center justify-center mx-auto mb-4">
+              <XCircle className="w-9 h-9 text-red-500 dark:text-red-400" />
             </div>
-            <h2 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">
+            <h2 className="text-xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               Verifikasi Gagal
             </h2>
-            <p className="text-xs sm:text-sm text-slate-600 dark:text-red-100/85 mt-2 leading-relaxed">
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-2 leading-relaxed">
               {errorMsg}
             </p>
 
-            <div className="mt-4 p-3 rounded-2xl bg-slate-50/90 dark:bg-red-950/45 border border-slate-200/70 dark:border-red-900/50 text-xs text-slate-600 dark:text-red-200/80 flex items-center justify-center gap-2">
-              <MessageSquare size={14} className="text-[#D32F2F] shrink-0" />
+            <div className="mt-4 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/80 border border-slate-200/80 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400 flex items-start text-left gap-2.5">
+              <MessageSquare
+                size={15}
+                className="text-[#D32F2F] dark:text-red-400 shrink-0 mt-0.5"
+              />
               <span>
-                Kirim{' '}
-                <code className="px-1.5 py-0.5 rounded bg-white dark:bg-red-950 border border-slate-200 dark:border-red-800 font-mono font-bold text-[#D32F2F] dark:text-red-300">
+                Kirim perintah{' '}
+                <code className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono font-bold text-[#D32F2F] dark:text-red-300">
                   {config.botCommand}
                 </code>{' '}
-                ke Bot WhatsApp PMR untuk meminta kode baru.
+                ke Bot WhatsApp PMR untuk meminta tautan atau kode baru.
               </span>
             </div>
 
-            <Link
-              href={config.loginPath}
-              className="mt-5 w-full inline-flex items-center justify-center gap-2 bg-gradient-to-r from-[#D32F2F] to-red-600 text-white py-3.5 px-4 rounded-2xl text-sm font-bold shadow-md shadow-red-600/20 hover:brightness-105 active:scale-[0.99] transition-all"
-            >
-              <KeyRound size={15} />
-              <span>Masuk ke {config.label}</span>
-              <ArrowRight size={16} />
-            </Link>
+            <div className="mt-5 space-y-2.5">
+              <Link
+                href={config.loginPath}
+                className="w-full inline-flex items-center justify-center gap-2 bg-gradient-to-r from-[#D32F2F] to-red-600 text-white py-3.5 px-4 rounded-2xl text-sm font-bold shadow-md shadow-red-600/20 hover:brightness-105 active:scale-[0.99] transition-all"
+              >
+                <KeyRound size={15} />
+                <span>Masuk ke {config.label}</span>
+                <ArrowRight size={16} />
+              </Link>
+
+              {portal !== 'member' && (
+                <Link
+                  href="/absensi/login"
+                  className="w-full inline-flex items-center justify-center gap-1.5 bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 py-2.5 px-4 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 hover:border-[#D32F2F]/50 hover:text-[#D32F2F] dark:hover:text-red-400 transition-all"
+                >
+                  <span>Masuk sebagai Anggota Biasa</span>
+                </Link>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -219,7 +276,7 @@ export default function VerifyPage() {
     <Suspense
       fallback={
         <div className="flex items-center justify-center min-h-[75vh]">
-          <Loader2 className="animate-spin text-[#D32F2F]" size={32} />
+          <Loader2 className="animate-spin text-[#D32F2F] dark:text-red-400" size={32} />
         </div>
       }
     >
