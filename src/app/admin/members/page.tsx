@@ -148,7 +148,6 @@ export default function AdminMembersPage() {
         Jurusan: 'TJKT',
         Angkatan: '2026',
         'Nomor WhatsApp': '6281234567890',
-        Jabatan: 'Anggota',
         Status: 'AKTIF',
       },
     ];
