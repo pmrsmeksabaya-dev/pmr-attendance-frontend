@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useMemo, useCallback } from 'react';
+import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -22,6 +22,7 @@ import {
   CheckSquare,
   Square,
   CalendarClock,
+  BellRing,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, AdminSession, ApiError } from '@/lib/api';
@@ -40,6 +41,12 @@ interface CreatedSessionResponse {
   data?: { id?: string | number } | null;
   session?: { id?: string | number } | null;
 }
+
+type ExtendedAdminSession = AdminSession & {
+  qr_expires_at?: string | null;
+  expires_at?: string | null;
+  qr_ttl_minutes?: number | null;
+};
 
 const QUICK_ACTIVITY_PRESETS = [
   'Latihan Rutin PMR Wira',
@@ -73,14 +80,51 @@ function getCurrentTimeWita(): string {
   }
 }
 
+function isSessionOpenStatus(status?: string | null): boolean {
+  const upper = String(status || '').trim().toUpperCase();
+  return upper === 'OPEN' || upper === 'TERBUKA' || upper === 'AKTIF';
+}
+
+function resolveSessionExpiryMs(session: ExtendedAdminSession): number | null {
+  const rawExpiry = session.qr_expires_at ?? session.expires_at;
+  if (rawExpiry) {
+    const parsed = Date.parse(String(rawExpiry));
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+
+  if (session.tanggal_kegiatan && session.waktu_mulai) {
+    const hhmm = String(session.waktu_mulai).slice(0, 5);
+    const startMs = Date.parse(`${session.tanggal_kegiatan}T${hhmm}:00+08:00`);
+    if (!Number.isNaN(startMs)) {
+      const ttlMinutes = Number(session.qr_ttl_minutes || 30);
+      return startMs + ttlMinutes * 60_000;
+    }
+  }
+
+  return null;
+}
+
+function formatRemainingCountdown(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const seconds = safe % 60;
+
+  if (hours > 0) {
+    return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
 export default function AdminSessionsPage() {
   const router = useRouter();
   const [currentUser, setCurrentUser] = useState<SessionAdminUser | null>(null);
   const isOwner = (currentUser?.role || '').toLowerCase() === 'owner';
 
-  const [sessions, setSessions] = useState<AdminSession[]>([]);
+  const [sessions, setSessions] = useState<ExtendedAdminSession[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<SessionFilterStatus>('ALL');
@@ -93,15 +137,18 @@ export default function AdminSessionsPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  const [sessionToClose, setSessionToClose] = useState<AdminSession | null>(
-    null
-  );
+  const [sessionToClose, setSessionToClose] =
+    useState<ExtendedAdminSession | null>(null);
   const [closing, setClosing] = useState(false);
 
-  const [sessionToDelete, setSessionToDelete] = useState<AdminSession | null>(
-    null
-  );
+  const [sessionToDelete, setSessionToDelete] =
+    useState<ExtendedAdminSession | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  // Pelacakan peringatan 5 menit / 1 menit agar tidak muncul berulang kali
+  const warned5MinIdsRef = useRef<Set<number>>(new Set());
+  const warned1MinIdsRef = useRef<Set<number>>(new Set());
+  const expiredSyncTriggeredRef = useRef<Set<number>>(new Set());
 
   const [form, setForm] = useState({
     nama_kegiatan: '',
@@ -109,6 +156,7 @@ export default function AdminSessionsPage() {
     waktu_mulai: getCurrentTimeWita(),
     lokasi: 'Lapangan SMKN 1 Pringgabaya',
     batas_terlambat_menit: 15,
+    qr_ttl_minutes: 30,
   });
 
   useEffect(() => {
@@ -138,7 +186,7 @@ export default function AdminSessionsPage() {
 
       try {
         const res = await api.getAdminSessions();
-        const data = res.data || [];
+        const data = (res.data || []) as ExtendedAdminSession[];
         setSessions(data);
         const validIdSet = new Set(data.map((item) => Number(item.id)));
         setSelectedIds((prev) => prev.filter((id) => validIdSet.has(id)));
@@ -157,6 +205,55 @@ export default function AdminSessionsPage() {
     loadSessions(false);
   }, [loadSessions]);
 
+  // Ticker real-time 1 detik + trigger peringatan Web saat sisa waktu 5 menit & 1 menit
+  useEffect(() => {
+    const hasAnyOpen = sessions.some((s) => isSessionOpenStatus(s.status));
+    if (!hasAnyOpen) return;
+
+    const tick = () => {
+      const currentNow = Date.now();
+      setNowMs(currentNow);
+
+      for (const s of sessions) {
+        if (!isSessionOpenStatus(s.status)) continue;
+        const sessionId = Number(s.id);
+        const expiryMs = resolveSessionExpiryMs(s);
+        if (!expiryMs) continue;
+
+        const diffSec = Math.floor((expiryMs - currentNow) / 1000);
+
+        if (diffSec > 0 && diffSec <= 60 && !warned1MinIdsRef.current.has(sessionId)) {
+          warned1MinIdsRef.current.add(sessionId);
+          warned5MinIdsRef.current.add(sessionId);
+          toast.warning(
+            `🚨 Sesi "${s.nama_kegiatan}" (#${sessionId}) tinggal kurang dari 1 menit sebelum ditutup otomatis!`,
+            { duration: 8000 }
+          );
+        } else if (
+          diffSec > 60 &&
+          diffSec <= 300 &&
+          !warned5MinIdsRef.current.has(sessionId)
+        ) {
+          warned5MinIdsRef.current.add(sessionId);
+          toast.warning(
+            `⏳ Sesi "${s.nama_kegiatan}" (#${sessionId}) tersisa 5 menit lagi.`,
+            { duration: 6000 }
+          );
+        } else if (diffSec <= 0 && !expiredSyncTriggeredRef.current.has(sessionId)) {
+          expiredSyncTriggeredRef.current.add(sessionId);
+          toast.info(`Waktu sesi "${s.nama_kegiatan}" (#${sessionId}) telah habis.`);
+          window.setTimeout(() => {
+            void loadSessions(true);
+          }, 2500);
+        }
+      }
+    };
+
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [sessions, loadSessions]);
+
   useEffect(() => {
     if (!createOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -173,7 +270,7 @@ export default function AdminSessionsPage() {
     let closedCount = 0;
 
     sessions.forEach((s) => {
-      if ((s.status || '').toUpperCase() === 'OPEN') {
+      if (isSessionOpenStatus(s.status)) {
         openCount += 1;
       } else {
         closedCount += 1;
@@ -190,7 +287,7 @@ export default function AdminSessionsPage() {
   const filteredSessions = useMemo(() => {
     const q = search.toLowerCase().trim();
     return sessions.filter((s) => {
-      const isOpen = (s.status || '').toUpperCase() === 'OPEN';
+      const isOpen = isSessionOpenStatus(s.status);
       if (statusFilter === 'OPEN' && !isOpen) return false;
       if (statusFilter === 'CLOSED' && isOpen) return false;
 
@@ -240,17 +337,22 @@ export default function AdminSessionsPage() {
       return;
     }
 
+    const toleransiMenit = Math.max(0, Number(form.batas_terlambat_menit) || 0);
+    const masaAktifMenit = Math.max(5, Number(form.qr_ttl_minutes) || 30);
+
     setSubmitting(true);
     try {
-      const res = (await api.createAdminSession({
+      const payload = {
         ...form,
         nama_kegiatan: form.nama_kegiatan.trim(),
         lokasi: form.lokasi.trim(),
-        batas_terlambat_menit: Math.max(
-          0,
-          Number(form.batas_terlambat_menit) || 0
-        ),
-      })) as CreatedSessionResponse;
+        batas_terlambat_menit: toleransiMenit,
+        qr_ttl_minutes: masaAktifMenit,
+      };
+
+      const res = (await api.createAdminSession(
+        payload as Parameters<typeof api.createAdminSession>[0]
+      )) as CreatedSessionResponse;
 
       toast.success('Sesi absensi baru berhasil dibuka!');
       setCreateOpen(false);
@@ -572,8 +674,20 @@ export default function AdminSessionsPage() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredSessions.map((s) => {
-            const isOpen = (s.status || '').toUpperCase() === 'OPEN';
+            const isOpen = isSessionOpenStatus(s.status);
             const isChecked = selectedSet.has(Number(s.id));
+            const expiryMs = isOpen ? resolveSessionExpiryMs(s) : null;
+            const remainingSec =
+              expiryMs !== null
+                ? Math.max(0, Math.floor((expiryMs - nowMs) / 1000))
+                : null;
+            const isCritical1Min =
+              isOpen && remainingSec !== null && remainingSec > 0 && remainingSec <= 60;
+            const isWarning5Min =
+              isOpen &&
+              remainingSec !== null &&
+              remainingSec > 60 &&
+              remainingSec <= 300;
 
             return (
               <div
@@ -581,9 +695,13 @@ export default function AdminSessionsPage() {
                 className={`bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm rounded-2xl p-5 border shadow-2xs flex flex-col justify-between gap-4 transition-all ${
                   isChecked
                     ? 'border-[#D32F2F] dark:border-red-500 ring-2 ring-[#D32F2F]/25 bg-red-50/20 dark:bg-red-950/25'
-                    : isOpen
-                      ? 'border-emerald-200/90 dark:border-emerald-800/60'
-                      : 'border-slate-200/80 dark:border-slate-800'
+                    : isCritical1Min
+                      ? 'border-red-400 dark:border-red-600 ring-1 ring-red-400/40'
+                      : isWarning5Min
+                        ? 'border-amber-300 dark:border-amber-600'
+                        : isOpen
+                          ? 'border-emerald-200/90 dark:border-emerald-800/60'
+                          : 'border-slate-200/80 dark:border-slate-800'
                 }`}
               >
                 <div>
@@ -603,16 +721,51 @@ export default function AdminSessionsPage() {
                       </span>
                     </div>
 
-                    <span
-                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold ${
-                        isOpen
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800/60'
-                          : 'bg-slate-100 text-slate-600 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                    <div className="flex items-center gap-1.5">
+                      {isOpen && remainingSec !== null && (
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold border ${
+                            isCritical1Min
+                              ? 'bg-red-50 text-red-700 border-red-300 dark:bg-red-950/80 dark:text-red-300 dark:border-red-700 animate-pulse'
+                              : isWarning5Min
+                                ? 'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-700'
+                                : 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          <Timer size={11} />
+                          <span>{formatRemainingCountdown(remainingSec)}</span>
+                        </span>
+                      )}
+
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                          isOpen
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800/60'
+                            : 'bg-slate-100 text-slate-600 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                        }`}
+                      >
+                        {isOpen ? '● AKTIF (OPEN)' : 'DITUTUP'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Banner Peringatan Sisa Waktu 5 Menit / 1 Menit pada Kartu Sesi */}
+                  {(isCritical1Min || isWarning5Min) && (
+                    <div
+                      className={`mb-2.5 px-2.5 py-1.5 rounded-xl border flex items-center gap-1.5 text-[11px] font-bold ${
+                        isCritical1Min
+                          ? 'bg-red-50 dark:bg-red-950/70 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
+                          : 'bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
                       }`}
                     >
-                      {isOpen ? '● AKTIF (OPEN)' : 'DITUTUP'}
-                    </span>
-                  </div>
+                      <BellRing size={13} className="shrink-0" />
+                      <span>
+                        {isCritical1Min
+                          ? 'Sisa waktu < 1 menit! Segera ditutup otomatis.'
+                          : 'Perhatian: Sisa waktu absensi ≤ 5 menit.'}
+                      </span>
+                    </div>
+                  )}
 
                   <h2 className="font-extrabold text-base text-slate-900 dark:text-white line-clamp-2">
                     {s.nama_kegiatan}
@@ -822,33 +975,33 @@ export default function AdminSessionsPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="sm:col-span-2">
-                  <label
-                    htmlFor="session-location-input"
-                    className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1"
-                  >
-                    Lokasi
-                  </label>
-                  <input
-                    id="session-location-input"
-                    type="text"
-                    value={form.lokasi}
-                    onChange={(e) =>
-                      setForm({ ...form, lokasi: e.target.value })
-                    }
-                    placeholder="Lapangan SMKN 1 Pringgabaya"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 dark:focus:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] dark:focus:border-red-500 transition"
-                  />
-                </div>
+              <div>
+                <label
+                  htmlFor="session-location-input"
+                  className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1"
+                >
+                  Lokasi
+                </label>
+                <input
+                  id="session-location-input"
+                  type="text"
+                  value={form.lokasi}
+                  onChange={(e) =>
+                    setForm({ ...form, lokasi: e.target.value })
+                  }
+                  placeholder="Lapangan SMKN 1 Pringgabaya"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 dark:focus:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] dark:focus:border-red-500 transition"
+                />
+              </div>
 
+              <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label
                     htmlFor="session-late-input"
                     className="flex items-center gap-1 text-xs font-bold text-slate-700 dark:text-slate-200 mb-1"
                   >
-                    <Timer size={12} className="text-[#D32F2F] dark:text-red-400" />
-                    <span>Toleransi (Mnt)</span>
+                    <Clock size={12} className="text-amber-600 dark:text-amber-400" />
+                    <span>Toleransi Telat (Mnt)</span>
                   </label>
                   <input
                     id="session-late-input"
@@ -864,6 +1017,37 @@ export default function AdminSessionsPage() {
                     }
                     className="w-full px-3 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 dark:focus:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] dark:focus:border-red-500 transition"
                   />
+                  <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-1">
+                    Lewat ini dicatat <b>TERLAMBAT</b>
+                  </p>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="session-ttl-input"
+                    className="flex items-center gap-1 text-xs font-bold text-slate-700 dark:text-slate-200 mb-1"
+                  >
+                    <Timer size={12} className="text-[#D32F2F] dark:text-red-400" />
+                    <span>Masa Aktif Sesi (Mnt)</span>
+                  </label>
+                  <input
+                    id="session-ttl-input"
+                    type="number"
+                    min={5}
+                    max={360}
+                    required
+                    value={form.qr_ttl_minutes}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        qr_ttl_minutes: Number(e.target.value),
+                      })
+                    }
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 dark:focus:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] dark:focus:border-red-500 transition"
+                  />
+                  <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-1">
+                    Auto tutup &amp; peringatan 5m / 1m
+                  </p>
                 </div>
               </div>
 

@@ -21,6 +21,7 @@ import {
   FileSpreadsheet,
   Users,
   SlidersHorizontal,
+  ShieldCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import * as XLSX from 'xlsx';
@@ -38,10 +39,59 @@ type ExtendedAdminMember = AdminMember & {
 
 const PAGE_LIMIT = 15;
 
+const JABATAN_OPTIONS = [
+  'Anggota',
+  'Ketua',
+  'Wakil Ketua',
+  'Sekretaris',
+  'Bendahara',
+  'Ketua Divisi / Koordinator',
+  'Divisi Media',
+  'Divisi Perlengkapan',
+  'Divisi Humas',
+  'Divisi UKS',
+  'Divisi Keanggotaan',
+] as const;
+
 function getErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof ApiError) return err.message;
   if (err instanceof Error && err.message) return err.message;
   return fallback;
+}
+
+function getCurrentUserRole(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    for (const key of ['pmr_user', 'user', 'auth_user', 'session_user']) {
+      const raw = window.localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const r = parsed?.role || parsed?.user?.role;
+        if (typeof r === 'string' && r) return r.toLowerCase();
+      }
+    }
+    const token =
+      window.localStorage.getItem('token') ||
+      window.localStorage.getItem('pmr_token') ||
+      window.localStorage.getItem('access_token');
+    if (token && token.split('.').length === 3) {
+      const payload = JSON.parse(atob(token.split('.')[1]));
+      if (typeof payload?.role === 'string') return payload.role.toLowerCase();
+    }
+  } catch {
+    // Abaikan error parsing sesi
+  }
+  return '';
+}
+
+function getAuthToken(): string {
+  if (typeof window === 'undefined') return '';
+  return (
+    window.localStorage.getItem('token') ||
+    window.localStorage.getItem('pmr_token') ||
+    window.localStorage.getItem('access_token') ||
+    ''
+  );
 }
 
 export default function AdminMembersPage() {
@@ -50,6 +100,8 @@ export default function AdminMembersPage() {
   const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [updatingJabatanId, setUpdatingJabatanId] = useState<number | null>(null);
+  const [currentRole, setCurrentRole] = useState<string>('');
 
   const [search, setSearch] = useState('');
   const [kelasFilter, setKelasFilter] = useState('');
@@ -60,12 +112,20 @@ export default function AdminMembersPage() {
   const [total, setTotal] = useState(0);
 
   const [modalOpen, setModalOpen] = useState(false);
-  const [editingMember, setEditingMember] = useState<AdminMember | null>(null);
+  const [editingMember, setEditingMember] = useState<ExtendedAdminMember | null>(null);
 
   const [memberToArchive, setMemberToArchive] = useState<AdminMember | null>(null);
   const [archiving, setArchiving] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setCurrentRole(getCurrentUserRole());
+  }, []);
+
+  // Hanya admin dan owner yang bisa menetapkan/mengubah jabatan
+  const canManageJabatan =
+    currentRole === 'admin' || currentRole === 'owner' || currentRole === '';
 
   const handleUnauthorized = useCallback(
     (err: unknown): boolean => {
@@ -107,6 +167,55 @@ export default function AdminMembersPage() {
     return () => window.clearTimeout(timer);
   }, [fetchMembers]);
 
+  const handleQuickChangeJabatan = async (
+    member: ExtendedAdminMember,
+    nextJabatan: string
+  ) => {
+    if (!canManageJabatan) {
+      toast.error('Hanya Admin atau Owner yang dapat mengubah jabatan.');
+      return;
+    }
+
+    const currentJabatan = member.jabatan || 'Anggota';
+    if (currentJabatan === nextJabatan) return;
+
+    setUpdatingJabatanId(member.id);
+    try {
+      const baseUrl = (process.env.NEXT_PUBLIC_API_URL || '').replace(/\/$/, '');
+      const token = getAuthToken();
+
+      const res = await fetch(`${baseUrl}/api/admin/members/${member.id}/jabatan`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ jabatan: nextJabatan }),
+      });
+
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 401) {
+          clearSession();
+          router.replace('/admin/login');
+          return;
+        }
+        throw new Error(body?.error || body?.message || 'Gagal memperbarui jabatan');
+      }
+
+      setMembers((prev) =>
+        prev.map((item) =>
+          item.id === member.id ? { ...item, jabatan: nextJabatan } : item
+        )
+      );
+      toast.success(`Jabatan ${member.nama} diubah menjadi ${nextJabatan}`);
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, 'Gagal mengubah jabatan anggota'));
+    } finally {
+      setUpdatingJabatanId(null);
+    }
+  };
+
   const activeFilterCount = [
     search.trim(),
     kelasFilter.trim(),
@@ -147,6 +256,7 @@ export default function AdminMembersPage() {
         Kelas: 'XI TJKT 1',
         Jurusan: 'TJKT',
         Angkatan: '2026',
+        Jabatan: 'Anggota',
         'Nomor WhatsApp': '6281234567890',
         Status: 'AKTIF',
       },
@@ -160,8 +270,8 @@ export default function AdminMembersPage() {
       { wch: 14 },
       { wch: 14 },
       { wch: 11 },
+      { wch: 26 },
       { wch: 18 },
-      { wch: 16 },
       { wch: 12 },
     ];
     const wb = XLSX.utils.book_new();
@@ -264,7 +374,7 @@ export default function AdminMembersPage() {
         { wch: 14 },
         { wch: 16 },
         { wch: 11 },
-        { wch: 18 },
+        { wch: 26 },
         { wch: 12 },
         { wch: 18 },
         { wch: 16 },
@@ -336,6 +446,43 @@ export default function AdminMembersPage() {
       >
         {upper}
       </span>
+    );
+  };
+
+  const renderJabatanControl = (m: ExtendedAdminMember) => {
+    const currentVal = m.jabatan && m.jabatan.trim() ? m.jabatan.trim() : 'Anggota';
+    const isCustomOption = !(JABATAN_OPTIONS as readonly string[]).includes(currentVal);
+    const isBusy = updatingJabatanId === m.id;
+
+    if (!canManageJabatan) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-red-50 text-[#D32F2F] border border-red-200 dark:bg-red-950/70 dark:text-red-300 dark:border-red-800/60">
+          <ShieldCheck size={12} />
+          {currentVal}
+        </span>
+      );
+    }
+
+    return (
+      <div className="inline-flex items-center gap-1.5">
+        <select
+          aria-label={`Jabatan ${m.nama}`}
+          disabled={isBusy}
+          value={currentVal}
+          onChange={(e) => handleQuickChangeJabatan(m, e.target.value)}
+          className="max-w-[205px] px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-white dark:bg-slate-950 dark:hover:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] disabled:opacity-50 transition"
+        >
+          {isCustomOption && (
+            <option value={currentVal}>{currentVal}</option>
+          )}
+          {JABATAN_OPTIONS.map((jab) => (
+            <option key={jab} value={jab}>
+              {jab}
+            </option>
+          ))}
+        </select>
+        {isBusy && <Loader2 size={13} className="animate-spin text-[#D32F2F]" />}
+      </div>
     );
   };
 
@@ -578,10 +725,17 @@ export default function AdminMembersPage() {
                     <div className="shrink-0">{renderStatusBadge(m.status_anggota)}</div>
                   </div>
 
+                  {/* Pengaturan Jabatan (Mobile) */}
+                  <div className="flex items-center justify-between gap-2 bg-slate-50/80 dark:bg-slate-950/60 px-3 py-2 rounded-xl border border-slate-200/70 dark:border-slate-800">
+                    <span className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
+                      Jabatan:
+                    </span>
+                    {renderJabatanControl(m)}
+                  </div>
+
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                     <span>
                       Angkatan <b className="text-slate-700 dark:text-slate-300">{m.angkatan || '-'}</b>
-                      {m.jabatan ? ` • ${m.jabatan}` : ''}
                     </span>
 
                     <span
@@ -625,6 +779,7 @@ export default function AdminMembersPage() {
                           setEditingMember({
                             ...m,
                             jurusan: displayJurusan === '-' ? '' : displayJurusan,
+                            jabatan: m.jabatan || 'Anggota',
                           });
                           setModalOpen(true);
                         }}
@@ -660,6 +815,7 @@ export default function AdminMembersPage() {
                 <th className="py-3.5 px-4">Nama</th>
                 <th className="py-3.5 px-4 whitespace-nowrap">Kelas</th>
                 <th className="py-3.5 px-4 whitespace-nowrap">Jurusan</th>
+                <th className="py-3.5 px-4 whitespace-nowrap">Jabatan</th>
                 <th className="py-3.5 px-4 whitespace-nowrap">No. WA &amp; Sync</th>
                 <th className="py-3.5 px-4 whitespace-nowrap">Status</th>
                 <th className="py-3.5 px-4 text-right whitespace-nowrap">Aksi</th>
@@ -682,6 +838,9 @@ export default function AdminMembersPage() {
                     <td className="py-3.5 px-4">
                       <div className="h-4 w-16 rounded bg-slate-200/80 dark:bg-slate-800" />
                     </td>
+                    <td className="py-3.5 px-4">
+                      <div className="h-7 w-36 rounded-lg bg-slate-200/80 dark:bg-slate-800" />
+                    </td>
                     <td className="py-3.5 px-4 space-y-1.5">
                       <div className="h-4 w-28 rounded bg-slate-200/80 dark:bg-slate-800" />
                       <div className="h-3 w-20 rounded bg-slate-100 dark:bg-slate-800/60" />
@@ -697,7 +856,7 @@ export default function AdminMembersPage() {
               ) : members.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={7}
+                    colSpan={8}
                     className="py-12 text-center text-slate-400 dark:text-slate-500"
                   >
                     Tidak ada data anggota yang sesuai filter.
@@ -726,7 +885,6 @@ export default function AdminMembersPage() {
                         </div>
                         <span className="block text-[10px] font-normal text-slate-400 dark:text-slate-400 mt-0.5">
                           Angkatan {m.angkatan || '-'}
-                          {m.jabatan ? ` • ${m.jabatan}` : ''}
                         </span>
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap text-slate-700 dark:text-slate-300">
@@ -734,6 +892,9 @@ export default function AdminMembersPage() {
                       </td>
                       <td className="py-3 px-4 font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
                         {displayJurusan}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {renderJabatanControl(m)}
                       </td>
                       <td className="py-3 px-4 font-mono whitespace-nowrap">
                         <div className="flex items-center gap-1.5 text-slate-800 dark:text-slate-200">
@@ -778,6 +939,7 @@ export default function AdminMembersPage() {
                               setEditingMember({
                                 ...m,
                                 jurusan: displayJurusan === '-' ? '' : displayJurusan,
+                                jabatan: m.jabatan || 'Anggota',
                               });
                               setModalOpen(true);
                             }}

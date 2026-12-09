@@ -21,6 +21,8 @@ import {
   ArrowLeft,
   Info,
   X,
+  Timer,
+  BellRing,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, ValidateTokenResult, ApiError } from '@/lib/api';
@@ -75,10 +77,24 @@ function extractQrToken(rawInput: string, fromPaste = false): string {
   return compact;
 }
 
+function formatRemainingCountdown(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const seconds = safe % 60;
+
+  if (hours > 0) {
+    return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
 type ExtendedSessionInfo = ValidateTokenResult & {
   jam_mulai?: string | null;
   jam_selesai?: string | null;
   keterangan?: string | null;
+  expires_at?: string | null;
+  remaining_seconds?: number | null;
 };
 
 function ScanContent() {
@@ -95,6 +111,12 @@ function ScanContent() {
   const [errorMsg, setErrorMsg] = useState('');
   const [manualToken, setManualToken] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // State hitung mundur sisa waktu sesi absen (detik)
+  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
+  const expiryTimestampMsRef = useRef<number | null>(null);
+  const warned5MinRef = useRef(false);
+  const warned1MinRef = useRef(false);
 
   const isProcessingRef = useRef(false);
   const processedUrlTokenRef = useRef<string | null>(null);
@@ -114,8 +136,35 @@ function ScanContent() {
       setStatus('validating');
 
       try {
-        const info = await api.validateToken(cleanToken);
-        setSessionInfo(info as ExtendedSessionInfo);
+        const info = (await api.validateToken(cleanToken)) as ExtendedSessionInfo;
+        setSessionInfo(info);
+
+        // Hitung target timestamp kedaluwarsa dari expires_at atau remaining_seconds
+        let targetExpiryMs: number | null = null;
+        if (info.expires_at) {
+          const parsed = Date.parse(info.expires_at);
+          if (!Number.isNaN(parsed)) {
+            targetExpiryMs = parsed;
+          }
+        }
+        if (!targetExpiryMs && typeof info.remaining_seconds === 'number') {
+          targetExpiryMs = Date.now() + Math.max(0, info.remaining_seconds) * 1000;
+        }
+
+        expiryTimestampMsRef.current = targetExpiryMs;
+        warned5MinRef.current = false;
+        warned1MinRef.current = false;
+
+        if (targetExpiryMs) {
+          const initialDiff = Math.max(
+            0,
+            Math.floor((targetExpiryMs - Date.now()) / 1000)
+          );
+          setRemainingSeconds(initialDiff);
+        } else {
+          setRemainingSeconds(null);
+        }
+
         setStatus('valid');
       } catch (e: unknown) {
         if (e instanceof ApiError && e.status === 401) {
@@ -151,6 +200,46 @@ function ScanContent() {
       handleToken(tokenFromUrl);
     }
   }, [tokenFromUrl, router, handleToken]);
+
+  // Timer hitung mundur real-time + peringatan otomatis di Web saat 5 menit & 1 menit tersisa
+  useEffect(() => {
+    if (status !== 'valid' || !expiryTimestampMsRef.current) return;
+
+    const updateTimer = () => {
+      const targetMs = expiryTimestampMsRef.current;
+      if (!targetMs) return;
+
+      const diffSec = Math.max(0, Math.floor((targetMs - Date.now()) / 1000));
+      setRemainingSeconds(diffSec);
+
+      // Peringatan 1 Menit Tersisa (<= 60 detik)
+      if (diffSec > 0 && diffSec <= 60 && !warned1MinRef.current) {
+        warned1MinRef.current = true;
+        warned5MinRef.current = true;
+        toast.warning('Waktu absensi tinggal kurang dari 1 menit! Segera konfirmasi kehadiran.', {
+          duration: 7000,
+        });
+      }
+      // Peringatan 5 Menit Tersisa (<= 300 detik dan > 60 detik)
+      else if (diffSec > 60 && diffSec <= 300 && !warned5MinRef.current) {
+        warned5MinRef.current = true;
+        toast.warning('Sisa waktu absensi tinggal 5 menit lagi!', {
+          duration: 6000,
+        });
+      }
+
+      // Waktu habis -> ubah state ke error agar tidak gagal saat submit
+      if (diffSec <= 0) {
+        setErrorMsg('Waktu sesi absensi telah habis. Silakan hubungi pengurus jika belum tercatat.');
+        setStatus('error');
+        toast.error('Waktu sesi absensi telah habis.');
+      }
+    };
+
+    updateTimer();
+    const timerId = window.setInterval(updateTimer, 1000);
+    return () => window.clearInterval(timerId);
+  }, [status]);
 
   async function handleAttend() {
     if (!token || isSubmitting) return;
@@ -202,6 +291,10 @@ function ScanContent() {
   const handleResetScan = () => {
     isProcessingRef.current = false;
     processedUrlTokenRef.current = null;
+    expiryTimestampMsRef.current = null;
+    warned5MinRef.current = false;
+    warned1MinRef.current = false;
+    setRemainingSeconds(null);
     setStatus('scan');
     setToken(null);
     setSessionInfo(null);
@@ -253,6 +346,9 @@ function ScanContent() {
   };
 
   const startTimeDisplay = sessionInfo?.jam_mulai || sessionInfo?.waktu_mulai;
+  const isCritical1Min = remainingSeconds !== null && remainingSeconds > 0 && remainingSeconds <= 60;
+  const isWarning5Min =
+    remainingSeconds !== null && remainingSeconds > 60 && remainingSeconds <= 300;
 
   return (
     <div className="max-w-lg mx-auto space-y-5">
@@ -275,7 +371,7 @@ function ScanContent() {
         </Link>
       </div>
 
-      {/* Header Judul Halaman (flex-col agar logo terpisah baris dari badge & judul) */}
+      {/* Header Judul Halaman */}
       <div className="flex flex-col items-center text-center">
         <div className="mb-3 inline-flex items-center justify-center rounded-2xl bg-white px-4 py-2 shadow-xs border border-slate-200/80 dark:border-white/15">
           <OrgLogos size="sm" />
@@ -389,20 +485,73 @@ function ScanContent() {
       {/* STATE 3: VALID & KONFIRMASI */}
       {status === 'valid' && sessionInfo && (
         <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-3xl p-6 shadow-xl shadow-slate-900/5 dark:shadow-black/40 border border-emerald-200 dark:border-emerald-800/60">
-          <div className="flex items-center gap-3 mb-4">
-            <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-center shrink-0">
-              <CheckCircle2 className="text-emerald-600 dark:text-emerald-400" size={26} />
-            </div>
-            <div>
-              <div className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wide">
-                <ShieldCheck size={12} />
-                <span>Sesi Aktif</span>
+          <div className="flex items-center justify-between gap-3 mb-4">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-center shrink-0">
+                <CheckCircle2 className="text-emerald-600 dark:text-emerald-400" size={26} />
               </div>
-              <h3 className="font-bold text-lg text-slate-900 dark:text-white leading-tight">
-                QR Code Terverifikasi
-              </h3>
+              <div>
+                <div className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wide">
+                  <ShieldCheck size={12} />
+                  <span>Sesi Aktif</span>
+                </div>
+                <h3 className="font-bold text-lg text-slate-900 dark:text-white leading-tight">
+                  QR Code Terverifikasi
+                </h3>
+              </div>
             </div>
+
+            {/* Badge Sisa Waktu Live */}
+            {remainingSeconds !== null && (
+              <div
+                className={`px-3 py-1.5 rounded-xl border text-right shrink-0 transition-colors ${
+                  isCritical1Min
+                    ? 'bg-red-50 dark:bg-red-950/80 border-red-300 dark:border-red-700 text-red-700 dark:text-red-300 animate-pulse'
+                    : isWarning5Min
+                    ? 'bg-amber-50 dark:bg-amber-950/70 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300'
+                    : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                <span className="text-[10px] font-semibold uppercase tracking-wider flex items-center justify-end gap-1 opacity-80">
+                  <Timer size={11} />
+                  <span>Sisa Waktu</span>
+                </span>
+                <span className="font-mono font-extrabold text-sm block">
+                  {formatRemainingCountdown(remainingSeconds)}
+                </span>
+              </div>
+            )}
           </div>
+
+          {/* Banner Peringatan Otomatis 5 Menit / 1 Menit */}
+          {(isCritical1Min || isWarning5Min) && (
+            <div
+              className={`mb-3.5 px-3.5 py-2.5 rounded-xl border flex items-start gap-2.5 text-xs ${
+                isCritical1Min
+                  ? 'bg-red-50 dark:bg-red-950/70 border-red-300 dark:border-red-800 text-red-800 dark:text-red-200'
+                  : 'bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+              }`}
+            >
+              <BellRing
+                size={15}
+                className={`shrink-0 mt-0.5 ${
+                  isCritical1Min
+                    ? 'text-red-600 dark:text-red-400 animate-bounce'
+                    : 'text-amber-600 dark:text-amber-400'
+                }`}
+              />
+              <div>
+                <p className="font-bold">
+                  {isCritical1Min
+                    ? 'Peringatan Terakhir! Sisa waktu kurang dari 1 menit.'
+                    : 'Perhatian! Sisa waktu absensi tinggal 5 menit lagi.'}
+                </p>
+                <p className="opacity-90 mt-0.5">
+                  Segera tekan tombol <b>Konfirmasi Hadir Sekarang</b> sebelum sesi ditutup otomatis.
+                </p>
+              </div>
+            </div>
+          )}
 
           {currentUser?.nama && (
             <div className="mb-3.5 px-3.5 py-2.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800/60 flex items-center gap-2 text-xs text-emerald-900 dark:text-emerald-200">

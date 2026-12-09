@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useMemo, useCallback } from 'react';
+import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -23,6 +23,8 @@ import {
   QrCode,
   Radio,
   UserCheck,
+  Timer,
+  BellRing,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import * as XLSX from 'xlsx';
@@ -61,6 +63,12 @@ interface SessionAdminUser {
   role?: string;
 }
 
+type ExtendedAdminSession = AdminSession & {
+  qr_expires_at?: string | null;
+  expires_at?: string | null;
+  qr_ttl_minutes?: number | null;
+};
+
 type GradeFilter = 'ALL' | 'X' | 'XI' | 'XII';
 
 function getErrorMessage(err: unknown, fallback: string): string {
@@ -76,6 +84,46 @@ function extractGrade(kelas?: string): GradeFilter | null {
   if (upper.startsWith('XI')) return 'XI';
   if (upper.startsWith('X')) return 'X';
   return null;
+}
+
+function isSessionOpenStatus(status?: string | null): boolean {
+  const upper = String(status || '').trim().toUpperCase();
+  return upper === 'OPEN' || upper === 'TERBUKA' || upper === 'AKTIF';
+}
+
+function resolveSessionExpiryMs(
+  session: ExtendedAdminSession | null,
+  explicitExpiry?: string | null
+): number | null {
+  const rawExpiry =
+    explicitExpiry ?? session?.qr_expires_at ?? session?.expires_at;
+  if (rawExpiry) {
+    const parsed = Date.parse(String(rawExpiry));
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+
+  if (session?.tanggal_kegiatan && session?.waktu_mulai) {
+    const hhmm = String(session.waktu_mulai).slice(0, 5);
+    const startMs = Date.parse(`${session.tanggal_kegiatan}T${hhmm}:00+08:00`);
+    if (!Number.isNaN(startMs)) {
+      const ttlMinutes = Number(session.qr_ttl_minutes || 30);
+      return startMs + ttlMinutes * 60_000;
+    }
+  }
+
+  return null;
+}
+
+function formatRemainingCountdown(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const seconds = safe % 60;
+
+  if (hours > 0) {
+    return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
 function QrWithCenterLogo({
@@ -140,13 +188,19 @@ export default function AdminSessionDetailPage() {
   const [currentUser, setCurrentUser] = useState<SessionAdminUser | null>(null);
   const isOwner = (currentUser?.role || '').toLowerCase() === 'owner';
 
-  const [session, setSession] = useState<AdminSession | null>(null);
+  const [session, setSession] = useState<ExtendedAdminSession | null>(null);
   const [qrToken, setQrToken] = useState<string | null>(null);
+  const [qrExpiresAt, setQrExpiresAt] = useState<string | null>(null);
   const [present, setPresent] = useState<PresentRow[]>([]);
   const [absent, setAbsent] = useState<AbsentMemberRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
+
+  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
+  const warned5MinRef = useRef(false);
+  const warned1MinRef = useRef(false);
+  const expiredSyncTriggeredRef = useRef(false);
 
   const [memberSearch, setMemberSearch] = useState('');
   const [gradeFilter, setGradeFilter] = useState<GradeFilter>('ALL');
@@ -195,8 +249,18 @@ export default function AdminSessionDetailPage() {
 
       try {
         const res = await api.getAdminSessionDetail(sessionId);
-        setSession(res.session);
+        const detailPayload = res as typeof res & {
+          qr_expires_at?: string | null;
+          expires_at?: string | null;
+        };
+        setSession(res.session as ExtendedAdminSession);
         setQrToken(res.qr_token);
+        setQrExpiresAt(
+          detailPayload.qr_expires_at ??
+            detailPayload.expires_at ??
+            (res.session as ExtendedAdminSession)?.qr_expires_at ??
+            null
+        );
         setPresent((res.present || []) as PresentRow[]);
         setAbsent((res.absent || []) as AbsentMemberRow[]);
       } catch (e: unknown) {
@@ -216,7 +280,51 @@ export default function AdminSessionDetailPage() {
     fetchDetail(false);
   }, [fetchDetail]);
 
-  const isOpen = session?.status === 'OPEN';
+  const isOpen = isSessionOpenStatus(session?.status);
+
+  // Live countdown sisa waktu + notifikasi peringatan otomatis 5 menit & 1 menit
+  useEffect(() => {
+    if (!isOpen || !session) {
+      setRemainingSeconds(null);
+      return;
+    }
+
+    const expiryMs = resolveSessionExpiryMs(session, qrExpiresAt);
+    if (!expiryMs) {
+      setRemainingSeconds(null);
+      return;
+    }
+
+    const updateCountdown = () => {
+      const diffSec = Math.max(0, Math.floor((expiryMs - Date.now()) / 1000));
+      setRemainingSeconds(diffSec);
+
+      if (diffSec > 0 && diffSec <= 60 && !warned1MinRef.current) {
+        warned1MinRef.current = true;
+        warned5MinRef.current = true;
+        toast.warning(
+          `🚨 Peringatan Terakhir: Sesi "${session.nama_kegiatan}" tersisa kurang dari 1 menit!`,
+          { duration: 8000 }
+        );
+      } else if (diffSec > 60 && diffSec <= 300 && !warned5MinRef.current) {
+        warned5MinRef.current = true;
+        toast.warning(
+          `⏳ Perhatian: Sisa waktu absensi "${session.nama_kegiatan}" tinggal 5 menit lagi.`,
+          { duration: 6000 }
+        );
+      } else if (diffSec <= 0 && !expiredSyncTriggeredRef.current) {
+        expiredSyncTriggeredRef.current = true;
+        toast.info('Waktu sesi absensi telah berakhir. Memperbarui status sesi...');
+        window.setTimeout(() => {
+          void fetchDetail(true);
+        }, 2500);
+      }
+    };
+
+    updateCountdown();
+    const timer = window.setInterval(updateCountdown, 1000);
+    return () => window.clearInterval(timer);
+  }, [isOpen, session, qrExpiresAt, fetchDetail]);
 
   // Auto-refresh setiap 15 detik selama sesi masih OPEN
   useEffect(() => {
@@ -480,6 +588,13 @@ export default function AdminSessionDetailPage() {
     : '';
 
   const hasActiveFilter = Boolean(memberSearch.trim() || gradeFilter !== 'ALL');
+  const isCritical1Min =
+    isOpen && remainingSeconds !== null && remainingSeconds > 0 && remainingSeconds <= 60;
+  const isWarning5Min =
+    isOpen &&
+    remainingSeconds !== null &&
+    remainingSeconds > 60 &&
+    remainingSeconds <= 300;
 
   return (
     <div className="space-y-6">
@@ -507,6 +622,21 @@ export default function AdminSessionDetailPage() {
               >
                 {session.status}
               </span>
+
+              {isOpen && remainingSeconds !== null && (
+                <span
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-extrabold border shrink-0 ${
+                    isCritical1Min
+                      ? 'bg-red-50 text-red-700 border-red-300 dark:bg-red-950/80 dark:text-red-300 dark:border-red-700 animate-pulse'
+                      : isWarning5Min
+                        ? 'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-700'
+                        : 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  <Timer size={12} />
+                  <span>Sisa {formatRemainingCountdown(remainingSeconds)}</span>
+                </span>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400 mt-1">
               <span className="inline-flex items-center gap-1">
@@ -597,6 +727,43 @@ export default function AdminSessionDetailPage() {
         </div>
       </div>
 
+      {/* Banner Peringatan Otomatis 5 Menit / 1 Menit */}
+      {(isCritical1Min || isWarning5Min) && (
+        <div
+          className={`rounded-2xl px-4 py-3 border flex items-center justify-between gap-3 text-xs ${
+            isCritical1Min
+              ? 'bg-red-50 dark:bg-red-950/70 border-red-300 dark:border-red-800 text-red-800 dark:text-red-200'
+              : 'bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            <BellRing
+              size={16}
+              className={`shrink-0 ${
+                isCritical1Min
+                  ? 'text-red-600 dark:text-red-400 animate-bounce'
+                  : 'text-amber-600 dark:text-amber-400'
+              }`}
+            />
+            <div>
+              <p className="font-extrabold">
+                {isCritical1Min
+                  ? 'Peringatan Terakhir! Sisa waktu sesi kurang dari 1 menit.'
+                  : 'Perhatian! Sisa waktu sesi absensi tinggal 5 menit lagi.'}
+              </p>
+              <p className="opacity-90 mt-0.5">
+                Setelah waktu habis, sesi akan ditutup otomatis dan anggota yang belum hadir (tanpa izin disetujui) akan tercatat ALPA.
+              </p>
+            </div>
+          </div>
+          {remainingSeconds !== null && (
+            <span className="font-mono font-extrabold text-sm px-3 py-1 rounded-xl bg-white/80 dark:bg-slate-900/80 border border-current/20 shrink-0">
+              {formatRemainingCountdown(remainingSeconds)}
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Ringkasan Kehadiran Sesi */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="bg-white/95 dark:bg-slate-900/95 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 shadow-2xs">
@@ -667,9 +834,26 @@ export default function AdminSessionDetailPage() {
           </div>
 
           <div className="space-y-2.5 text-center sm:text-left min-w-0 flex-1">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-50 dark:bg-red-950/70 border border-red-200/70 dark:border-red-900/60 text-[#D32F2F] dark:text-red-300 text-[11px] font-extrabold">
-              <QrCode size={12} />
-              <span>SCAN UNTUK ABSENSI</span>
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-50 dark:bg-red-950/70 border border-red-200/70 dark:border-red-900/60 text-[#D32F2F] dark:text-red-300 text-[11px] font-extrabold">
+                <QrCode size={12} />
+                <span>SCAN UNTUK ABSENSI</span>
+              </div>
+
+              {remainingSeconds !== null && (
+                <div
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-mono font-extrabold ${
+                    isCritical1Min
+                      ? 'bg-red-100 dark:bg-red-950/80 border-red-300 dark:border-red-700 text-red-700 dark:text-red-300 animate-pulse'
+                      : isWarning5Min
+                        ? 'bg-amber-100 dark:bg-amber-950/80 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300'
+                        : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <Timer size={12} />
+                  <span>Berakhir dalam {formatRemainingCountdown(remainingSeconds)}</span>
+                </div>
+              )}
             </div>
 
             <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
@@ -972,6 +1156,21 @@ export default function AdminSessionDetailPage() {
                 {formatWitaDate(session.tanggal_kegiatan)}
                 {session.lokasi ? ` • ${session.lokasi}` : ''}
               </p>
+
+              {remainingSeconds !== null && (
+                <div
+                  className={`mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-mono font-extrabold border ${
+                    isCritical1Min
+                      ? 'bg-red-100 dark:bg-red-950/80 border-red-300 dark:border-red-700 text-red-700 dark:text-red-300 animate-pulse'
+                      : isWarning5Min
+                        ? 'bg-amber-100 dark:bg-amber-950/80 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300'
+                        : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <Timer size={13} />
+                  <span>Sisa Waktu: {formatRemainingCountdown(remainingSeconds)}</span>
+                </div>
+              )}
             </div>
 
             <div className="bg-white p-4 rounded-3xl border-4 border-[#D32F2F] inline-block shadow-md">

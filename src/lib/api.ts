@@ -242,7 +242,11 @@ export interface AdminSession {
   tanggal_kegiatan: string;
   waktu_mulai: string;
   lokasi: string | null;
-  status: 'OPEN' | 'CLOSED' | string;
+  batas_terlambat_menit?: number | null;
+  qr_ttl_minutes?: number | null;
+  qr_expires_at?: string | null;
+  expires_at?: string | null;
+  status: 'OPEN' | 'CLOSED' | 'TERBUKA' | 'DITUTUP' | string;
   jumlah_hadir?: number;
   qr_token?: string;
 }
@@ -407,6 +411,7 @@ export const api = {
     waktu_mulai: string;
     lokasi?: string;
     batas_terlambat_menit?: number;
+    qr_ttl_minutes?: number;
   }) =>
     apiFetch<AdminSession>('/api/admin/sessions', {
       method: 'POST',
@@ -417,6 +422,7 @@ export const api = {
     apiFetch<{
       session: AdminSession;
       qr_token: string | null;
+      qr_expires_at?: string | null;
       present: any[];
       absent: any[];
     }>(`/api/admin/sessions/${id}`),

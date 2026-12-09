@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useId, useState } from 'react';
-import { X, Loader2, Save, Phone, Sparkles } from 'lucide-react';
+import { X, Loader2, Save, Phone, Sparkles, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, AdminMember } from '@/lib/api';
 import {
@@ -10,12 +10,32 @@ import {
   formatKelasJurusan,
 } from '@/lib/jurusan';
 
+type ExtendedAdminMember = AdminMember & {
+  jabatan?: string | null;
+  jenis_kelamin?: string | null;
+  role?: string | null;
+};
+
 interface MemberFormModalProps {
   open: boolean;
-  member: AdminMember | null;
+  member: ExtendedAdminMember | null;
   onClose: () => void;
   onSuccess: () => void;
 }
+
+const JABATAN_OPTIONS = [
+  'Anggota',
+  'Ketua',
+  'Wakil Ketua',
+  'Sekretaris',
+  'Bendahara',
+  'Ketua Divisi / Koordinator',
+  'Divisi Media',
+  'Divisi Perlengkapan',
+  'Divisi Humas',
+  'Divisi UKS',
+  'Divisi Keanggotaan',
+] as const;
 
 /**
  * Menormalkan nomor WhatsApp ke format internasional tanpa tanda '+' (628xxxx)
@@ -33,6 +53,31 @@ function normalizeWhatsappNumber(raw: string): string {
   return digits;
 }
 
+function getCurrentUserRole(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    for (const key of ['pmr_user', 'user', 'auth_user', 'session_user']) {
+      const raw = window.localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const r = parsed?.role || parsed?.user?.role;
+        if (typeof r === 'string' && r) return r.toLowerCase();
+      }
+    }
+    const token =
+      window.localStorage.getItem('token') ||
+      window.localStorage.getItem('pmr_token') ||
+      window.localStorage.getItem('access_token');
+    if (token && token.split('.').length === 3) {
+      const payload = JSON.parse(atob(token.split('.')[1]));
+      if (typeof payload?.role === 'string') return payload.role.toLowerCase();
+    }
+  } catch {
+    // Abaikan error parsing sesi
+  }
+  return '';
+}
+
 export function MemberFormModal({
   open,
   member,
@@ -42,17 +87,27 @@ export function MemberFormModal({
   const isEdit = Boolean(member);
   const titleId = useId();
   const [loading, setLoading] = useState(false);
+  const [currentRole, setCurrentRole] = useState<string>('');
 
   const [form, setForm] = useState({
     nis: '',
     nama: '',
     kelas: '',
     jurusan: '',
+    jabatan: 'Anggota',
     jenis_kelamin: 'L' as 'L' | 'P',
     nomor_whatsapp: '',
     angkatan: String(new Date().getFullYear()),
     status_anggota: 'AKTIF' as 'AKTIF' | 'NONAKTIF' | 'ALUMNI',
   });
+
+  useEffect(() => {
+    setCurrentRole(getCurrentUserRole());
+  }, []);
+
+  // Hanya Admin & Owner yang dapat mengatur jabatan
+  const canManageJabatan =
+    currentRole === 'admin' || currentRole === 'owner' || currentRole === '';
 
   useEffect(() => {
     if (member) {
@@ -64,12 +119,17 @@ export function MemberFormModal({
           ? member.jurusan
           : member.kelas;
       const resolvedJurusan = extractJurusanFromKelas(rawJurusan);
+      const resolvedJabatan =
+        member.jabatan && member.jabatan.trim() !== ''
+          ? member.jabatan.trim()
+          : 'Anggota';
 
       setForm({
         nis: member.nis || '',
         nama: member.nama || '',
         kelas: member.kelas || '',
         jurusan: resolvedJurusan,
+        jabatan: resolvedJabatan,
         jenis_kelamin: member.jenis_kelamin === 'P' ? 'P' : 'L',
         nomor_whatsapp: member.nomor_whatsapp || '',
         angkatan: String(member.angkatan || new Date().getFullYear()),
@@ -84,6 +144,7 @@ export function MemberFormModal({
         nama: '',
         kelas: '',
         jurusan: '',
+        jabatan: 'Anggota',
         jenis_kelamin: 'L',
         nomor_whatsapp: '',
         angkatan: String(new Date().getFullYear()),
@@ -117,6 +178,9 @@ export function MemberFormModal({
   const hasCustomJurusan =
     Boolean(form.jurusan) &&
     !JURUSAN_OPTIONS.some((opt) => opt.value === form.jurusan);
+  const hasCustomJabatan =
+    Boolean(form.jabatan) &&
+    !(JABATAN_OPTIONS as readonly string[]).includes(form.jabatan);
 
   const kelasJurusanPreview =
     form.kelas.trim() !== ''
@@ -138,10 +202,11 @@ export function MemberFormModal({
     const cleanKelas = form.kelas.trim().toUpperCase();
     const rawJurusan = form.jurusan.trim() || cleanKelas;
     const finalJurusan = extractJurusanFromKelas(rawJurusan);
+    const finalJabatan = form.jabatan.trim() || 'Anggota';
 
     try {
       if (isEdit && member) {
-        await api.updateAdminMember(member.id, {
+        const updatePayload: Record<string, any> = {
           nama: form.nama.trim(),
           kelas: cleanKelas,
           jurusan: finalJurusan,
@@ -149,10 +214,15 @@ export function MemberFormModal({
           nomor_whatsapp: cleanWa,
           angkatan: String(form.angkatan).trim(),
           status_anggota: form.status_anggota,
-        });
+        };
+        if (canManageJabatan) {
+          updatePayload.jabatan = finalJabatan;
+        }
+
+        await api.updateAdminMember(member.id, updatePayload);
         toast.success(`Data ${form.nama.trim()} berhasil diperbarui`);
       } else {
-        await api.createAdminMember({
+        const createPayload: Record<string, any> = {
           nis: form.nis.trim(),
           nama: form.nama.trim(),
           kelas: cleanKelas,
@@ -160,7 +230,12 @@ export function MemberFormModal({
           jenis_kelamin: form.jenis_kelamin,
           nomor_whatsapp: cleanWa,
           angkatan: String(form.angkatan).trim(),
-        });
+        };
+        if (canManageJabatan) {
+          createPayload.jabatan = finalJabatan;
+        }
+
+        await api.createAdminMember(createPayload as any);
         toast.success(`Anggota ${form.nama.trim()} berhasil ditambahkan`);
       }
       onSuccess();
@@ -340,6 +415,34 @@ export function MemberFormModal({
               </span>
             </p>
           )}
+
+          {/* Jabatan Pengurus / Anggota (Hanya Admin & Owner) */}
+          <div>
+            <label className="flex items-center justify-between text-xs font-bold text-slate-700 mb-1">
+              <span className="inline-flex items-center gap-1">
+                <ShieldCheck size={12} className="text-[#D32F2F]" />
+                <span>Jabatan Struktur PMR</span>
+              </span>
+              <span className="text-[10px] font-semibold text-slate-400">
+                Khusus Admin &amp; Owner
+              </span>
+            </label>
+            <select
+              disabled={loading || !canManageJabatan}
+              value={form.jabatan}
+              onChange={(e) => setForm({ ...form, jabatan: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white border border-slate-200 text-sm font-medium text-slate-900 disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
+            >
+              {hasCustomJabatan && (
+                <option value={form.jabatan}>{form.jabatan}</option>
+              )}
+              {JABATAN_OPTIONS.map((jab) => (
+                <option key={jab} value={jab}>
+                  {jab}
+                </option>
+              ))}
+            </select>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
