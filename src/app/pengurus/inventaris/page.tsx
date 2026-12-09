@@ -25,6 +25,8 @@ import { toast } from 'sonner';
 import { apiFetch } from '@/lib/api';
 import { exportInventarisExcel } from '@/lib/export-inventaris-excel';
 
+type TingkatRusak = 'Rusak Ringan' | 'Rusak Sedang' | 'Rusak Berat';
+
 interface InventarisItem {
   id: number;
   kode_barang: string;
@@ -33,6 +35,7 @@ interface InventarisItem {
   jumlah_total: number;
   jumlah_baik: number;
   jumlah_rusak: number;
+  tingkat_rusak?: TingkatRusak | null;
   lokasi_simpan: string;
   catatan?: string | null;
   updated_at?: string;
@@ -64,7 +67,13 @@ interface ObatMutasiItem {
 }
 
 type ActiveTab = 'ALAT' | 'OBAT';
-type ConditionFilter = 'ALL' | 'HAS_DAMAGED' | 'ALL_GOOD';
+type ConditionFilter =
+  | 'ALL'
+  | 'ALL_GOOD'
+  | 'HAS_DAMAGED'
+  | 'RUSAK_RINGAN'
+  | 'RUSAK_SEDANG'
+  | 'RUSAK_BERAT';
 type ObatStatusFilter = 'ALL' | 'LOW_STOCK' | 'EXPIRING' | 'EXPIRED';
 
 const KATEGORI_ALAT_OPTIONS: { value: string; label: string }[] = [
@@ -96,6 +105,12 @@ const KATEGORI_ALAT_OPTIONS: { value: string; label: string }[] = [
     value: 'Perlengkapan Umum & Lainnya',
     label: 'Perlengkapan Umum & Lainnya',
   },
+];
+
+const TINGKAT_RUSAK_OPTIONS: TingkatRusak[] = [
+  'Rusak Ringan',
+  'Rusak Sedang',
+  'Rusak Berat',
 ];
 
 const SATUAN_OBAT_OPTIONS = [
@@ -156,6 +171,16 @@ function generateNextAutoCode(prefix: string, existingCodes: string[]): string {
   return `${prefix}-${String(maxNum + 1).padStart(3, '0')}`;
 }
 
+function getDamageBadgeClass(tingkat?: TingkatRusak | null): string {
+  if (tingkat === 'Rusak Berat') {
+    return 'bg-rose-100 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300';
+  }
+  if (tingkat === 'Rusak Sedang') {
+    return 'bg-orange-100 text-orange-800 dark:bg-orange-950/80 dark:text-orange-300';
+  }
+  return 'bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300';
+}
+
 export default function PengurusInventarisPage() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('ALAT');
 
@@ -170,21 +195,39 @@ export default function PengurusInventarisPage() {
   const [conditionFilter, setConditionFilter] = useState<ConditionFilter>('ALL');
   const [searchAlat, setSearchAlat] = useState('');
 
-  const [formAlat, setFormAlat] = useState({
+  const [formAlat, setFormAlat] = useState<{
+    nama_barang: string;
+    kategori: string;
+    jumlah_baik: string;
+    jumlah_rusak: string;
+    tingkat_rusak: TingkatRusak;
+    lokasi_simpan: string;
+    catatan: string;
+  }>({
     nama_barang: '',
     kategori: DEFAULT_KATEGORI_ALAT,
     jumlah_baik: '1',
     jumlah_rusak: '0',
+    tingkat_rusak: 'Rusak Ringan',
     lokasi_simpan: 'Ruang UKS PMR',
     catatan: '',
   });
 
   const [editingAlat, setEditingAlat] = useState<InventarisItem | null>(null);
-  const [editAlatForm, setEditAlatForm] = useState({
+  const [editAlatForm, setEditAlatForm] = useState<{
+    nama_barang: string;
+    kategori: string;
+    jumlah_baik: string;
+    jumlah_rusak: string;
+    tingkat_rusak: TingkatRusak;
+    lokasi_simpan: string;
+    catatan: string;
+  }>({
     nama_barang: '',
     kategori: DEFAULT_KATEGORI_ALAT,
     jumlah_baik: '0',
     jumlah_rusak: '0',
+    tingkat_rusak: 'Rusak Ringan',
     lokasi_simpan: '',
     catatan: '',
   });
@@ -202,7 +245,6 @@ export default function PengurusInventarisPage() {
   const [obatFilter, setObatFilter] = useState<ObatStatusFilter>('ALL');
   const [searchObat, setSearchObat] = useState('');
 
-  // Form Master Obat Baru (Kode Otomatis PMR-OBT-XXX)
   const [formObatBaru, setFormObatBaru] = useState({
     nama_obat: '',
     satuan: 'Strip',
@@ -213,7 +255,6 @@ export default function PengurusInventarisPage() {
     catatan: '',
   });
 
-  // Form Mutasi Obat Masuk / Keluar (Pola Bendahara)
   const [formMutasi, setFormMutasi] = useState({
     obat_id: '',
     jenis: 'KELUAR' as 'MASUK' | 'KELUAR',
@@ -222,7 +263,6 @@ export default function PengurusInventarisPage() {
     keterangan: '',
   });
 
-  // Modal Edit Master Obat
   const [editingObat, setEditingObat] = useState<ObatItem | null>(null);
   const [editObatForm, setEditObatForm] = useState({
     nama_obat: '',
@@ -282,7 +322,6 @@ export default function PengurusInventarisPage() {
     loadObatData();
   }, [loadAlat, loadObatData]);
 
-  // Preview Kode Barang Otomatis Berikutnya
   const nextKodeAlatPreview = useMemo(
     () =>
       generateNextAutoCode(
@@ -325,17 +364,31 @@ export default function PengurusInventarisPage() {
   const filteredAlat = useMemo(() => {
     const q = searchAlat.toLowerCase().trim();
     return items.filter((item) => {
+      const rusakCount = Number(item.jumlah_rusak) || 0;
+      const tingkat = item.tingkat_rusak || 'Rusak Ringan';
+
       const matchKat =
         filterKategori === 'ALL' || item.kategori === filterKategori;
       const matchCond =
         conditionFilter === 'ALL' ||
-        (conditionFilter === 'HAS_DAMAGED' && Number(item.jumlah_rusak) > 0) ||
-        (conditionFilter === 'ALL_GOOD' && Number(item.jumlah_rusak) === 0);
+        (conditionFilter === 'HAS_DAMAGED' && rusakCount > 0) ||
+        (conditionFilter === 'ALL_GOOD' && rusakCount === 0) ||
+        (conditionFilter === 'RUSAK_RINGAN' &&
+          rusakCount > 0 &&
+          tingkat === 'Rusak Ringan') ||
+        (conditionFilter === 'RUSAK_SEDANG' &&
+          rusakCount > 0 &&
+          tingkat === 'Rusak Sedang') ||
+        (conditionFilter === 'RUSAK_BERAT' &&
+          rusakCount > 0 &&
+          tingkat === 'Rusak Berat');
+
       const matchQ =
         !q ||
         item.kode_barang.toLowerCase().includes(q) ||
         item.nama_barang.toLowerCase().includes(q) ||
         (item.kategori || '').toLowerCase().includes(q) ||
+        (item.tingkat_rusak || '').toLowerCase().includes(q) ||
         (item.lokasi_simpan || '').toLowerCase().includes(q);
       return matchKat && matchCond && matchQ;
     });
@@ -388,6 +441,9 @@ export default function PengurusInventarisPage() {
   // ============================================================================
   // HANDLER TAB 1: PERLENGKAPAN & ALAT
   // ============================================================================
+  const hasRusakInput = (Number(formAlat.jumlah_rusak) || 0) > 0;
+  const hasEditRusakInput = (Number(editAlatForm.jumlah_rusak) || 0) > 0;
+
   const handleAddAlat = async (e: React.FormEvent) => {
     e.preventDefault();
     const namaNormalized = formAlat.nama_barang.trim();
@@ -416,6 +472,7 @@ export default function PengurusInventarisPage() {
             jumlah_total: baik + rusak,
             jumlah_baik: baik,
             jumlah_rusak: rusak,
+            tingkat_rusak: rusak > 0 ? formAlat.tingkat_rusak : null,
             lokasi_simpan: formAlat.lokasi_simpan.trim() || 'Ruang UKS PMR',
             catatan: formAlat.catatan.trim() || null,
           }),
@@ -429,6 +486,7 @@ export default function PengurusInventarisPage() {
         kategori: DEFAULT_KATEGORI_ALAT,
         jumlah_baik: '1',
         jumlah_rusak: '0',
+        tingkat_rusak: 'Rusak Ringan',
         lokasi_simpan: 'Ruang UKS PMR',
         catatan: '',
       });
@@ -449,6 +507,7 @@ export default function PengurusInventarisPage() {
       kategori: item.kategori || DEFAULT_KATEGORI_ALAT,
       jumlah_baik: String(item.jumlah_baik),
       jumlah_rusak: String(item.jumlah_rusak),
+      tingkat_rusak: item.tingkat_rusak || 'Rusak Ringan',
       lokasi_simpan: item.lokasi_simpan || '',
       catatan: item.catatan || '',
     });
@@ -482,6 +541,7 @@ export default function PengurusInventarisPage() {
           jumlah_total: baik + rusak,
           jumlah_baik: baik,
           jumlah_rusak: rusak,
+          tingkat_rusak: rusak > 0 ? editAlatForm.tingkat_rusak : null,
           lokasi_simpan: editAlatForm.lokasi_simpan.trim() || 'Ruang UKS PMR',
           catatan: editAlatForm.catatan.trim() || null,
         }),
@@ -733,7 +793,7 @@ export default function PengurusInventarisPage() {
           </h1>
           <p className="text-xs text-slate-500 dark:text-red-200/75">
             {activeTab === 'ALAT'
-              ? 'Pendataan aset tetap (tandu, tensimeter, tenda, atribut) dengan kode otomatis.'
+              ? 'Pendataan aset tetap (tandu, tensimeter, tenda, atribut) beserta kondisi & tingkat kerusakannya.'
               : 'Pencatatan stok obat masuk & keluar UKS beserta pemantauan tanggal kadaluarsa.'}
           </p>
         </div>
@@ -844,7 +904,7 @@ export default function PengurusInventarisPage() {
             </div>
           </div>
 
-          {/* Form Tambah Perlengkapan (Kode Otomatis) */}
+          {/* Form Tambah Perlengkapan (Kode Otomatis + Tingkat Kerusakan) */}
           <form
             onSubmit={handleAddAlat}
             className="bg-white dark:bg-[#330C0F] p-5 rounded-2xl border border-slate-200/80 dark:border-red-900/60 space-y-3 text-xs"
@@ -856,7 +916,7 @@ export default function PengurusInventarisPage() {
                   <span>Input Perlengkapan &amp; Alat PMR Baru</span>
                 </h2>
                 <p className="text-[11px] text-slate-500 dark:text-red-200/75 mt-0.5">
-                  Tambahkan aset peralatan baru ke daftar inventaris dengan kode barang otomatis.
+                  Tambahkan aset peralatan baru ke daftar inventaris beserta kondisi baik, rusak, dan tingkat kerusakannya.
                 </p>
               </div>
               <span className="self-start sm:self-auto px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-red-950 font-mono font-bold text-[11px]">
@@ -945,10 +1005,36 @@ export default function PengurusInventarisPage() {
               </div>
               <div>
                 <label className="font-bold block mb-1">
+                  Tingkat Kerusakan
+                </label>
+                <select
+                  disabled={!hasRusakInput}
+                  value={hasRusakInput ? formAlat.tingkat_rusak : ''}
+                  onChange={(e) =>
+                    setFormAlat({
+                      ...formAlat,
+                      tingkat_rusak: e.target.value as TingkatRusak,
+                    })
+                  }
+                  className="w-full px-3 py-2.5 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900 font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {!hasRusakInput ? (
+                    <option value="">- (Tidak Ada Rusak)</option>
+                  ) : (
+                    TINGKAT_RUSAK_OPTIONS.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="font-bold block mb-1">
                   Catatan / Keterangan Alat
                 </label>
                 <input
-                  placeholder="Opsional (misal: Tas merah)"
+                  placeholder="Opsional (misal: Engsel patah)"
                   value={formAlat.catatan}
                   onChange={(e) =>
                     setFormAlat({ ...formAlat, catatan: e.target.value })
@@ -956,18 +1042,20 @@ export default function PengurusInventarisPage() {
                   className="w-full px-3 py-2.5 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
                 />
               </div>
-              <button
-                type="submit"
-                disabled={submittingAlat}
-                className="py-2.5 px-4 rounded-xl bg-[#D32F2F] hover:bg-red-700 text-white font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-70"
-              >
-                {submittingAlat ? (
-                  <Loader2 size={15} className="animate-spin" />
-                ) : (
-                  <Plus size={15} />
-                )}
-                <span>Tambah Alat</span>
-              </button>
+              <div className="sm:col-span-2 lg:col-span-4 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={submittingAlat}
+                  className="w-full sm:w-auto py-2.5 px-5 rounded-xl bg-[#D32F2F] hover:bg-red-700 text-white font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-70"
+                >
+                  {submittingAlat ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : (
+                    <Plus size={15} />
+                  )}
+                  <span>Tambah Alat</span>
+                </button>
+              </div>
             </div>
           </form>
 
@@ -995,8 +1083,11 @@ export default function PengurusInventarisPage() {
                 className="px-3 py-2 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900 font-bold"
               >
                 <option value="ALL">Semua Kondisi</option>
-                <option value="HAS_DAMAGED">Ada Rusak</option>
                 <option value="ALL_GOOD">100% Baik</option>
+                <option value="HAS_DAMAGED">Semua Rusak</option>
+                <option value="RUSAK_RINGAN">Rusak Ringan</option>
+                <option value="RUSAK_SEDANG">Rusak Sedang</option>
+                <option value="RUSAK_BERAT">Rusak Berat</option>
               </select>
 
               {(filterKategori !== 'ALL' ||
@@ -1026,13 +1117,22 @@ export default function PengurusInventarisPage() {
                 type="text"
                 value={searchAlat}
                 onChange={(e) => setSearchAlat(e.target.value)}
-                placeholder="Cari kode, nama, lokasi..."
+                placeholder="Cari kode, nama, kondisi, lokasi..."
                 className="w-full pl-8 pr-8 py-2 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
               />
             </div>
           </div>
 
           <div className="bg-white dark:bg-[#330C0F] rounded-2xl border border-slate-200/80 dark:border-red-900/60 overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-100 dark:border-red-900/60 flex items-center justify-between">
+              <h3 className="text-xs font-extrabold flex items-center gap-1.5">
+                <Package size={15} className="text-[#D32F2F]" />
+                <span>Daftar Perlengkapan &amp; Alat PMR</span>
+              </h3>
+              <span className="text-[11px] text-slate-400">
+                {filteredAlat.length} jenis barang ditampilkan
+              </span>
+            </div>
             {loadingAlat ? (
               <div className="py-10 text-center">
                 <Loader2
@@ -1054,67 +1154,88 @@ export default function PengurusInventarisPage() {
                       <th className="px-4 py-3">Kategori</th>
                       <th className="px-4 py-3">Total</th>
                       <th className="px-4 py-3">Baik</th>
-                      <th className="px-4 py-3">Rusak</th>
+                      <th className="px-4 py-3">Rusak &amp; Tingkat</th>
                       <th className="px-4 py-3">Lokasi</th>
                       <th className="px-4 py-3 text-center">Aksi</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-red-900/40">
-                    {filteredAlat.map((item) => (
-                      <tr
-                        key={item.id}
-                        className="hover:bg-slate-50/70 dark:hover:bg-red-950/40 transition"
-                      >
-                        <td className="px-4 py-3 font-mono font-bold whitespace-nowrap">
-                          {item.kode_barang}
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="font-bold">{item.nama_barang}</div>
-                          {item.catatan && (
-                            <div className="text-[11px] text-slate-400">
-                              {item.catatan}
+                    {filteredAlat.map((item) => {
+                      const hasRusak = Number(item.jumlah_rusak) > 0;
+                      const labelRusak =
+                        item.tingkat_rusak || 'Rusak Ringan';
+
+                      return (
+                        <tr
+                          key={item.id}
+                          className="hover:bg-slate-50/70 dark:hover:bg-red-950/40 transition"
+                        >
+                          <td className="px-4 py-3 font-mono font-bold whitespace-nowrap">
+                            {item.kode_barang}
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="font-bold">{item.nama_barang}</div>
+                            {item.catatan && (
+                              <div className="text-[11px] text-slate-400">
+                                {item.catatan}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <span className="px-2.5 py-1 rounded-lg bg-red-50/80 dark:bg-red-950/70 text-[#B71C1C] dark:text-red-200 font-semibold text-[11px]">
+                              {item.kategori}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 font-bold">
+                            {item.jumlah_total}
+                          </td>
+                          <td className="px-4 py-3 text-emerald-600 font-bold">
+                            {item.jumlah_baik}
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            {hasRusak ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                <span className="text-rose-600 font-extrabold">
+                                  {item.jumlah_rusak}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-md font-bold text-[11px] ${getDamageBadgeClass(labelRusak)}`}
+                                >
+                                  {labelRusak}
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="text-slate-400 font-semibold">
+                                0
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            {item.lokasi_simpan}
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex items-center justify-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEditAlat(item)}
+                                title="Edit Barang"
+                                className="p-1.5 rounded-lg text-slate-500 hover:text-[#D32F2F] hover:bg-red-50 dark:text-red-200 dark:hover:bg-red-950"
+                              >
+                                <Pencil size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteAlat(item)}
+                                title="Hapus Barang"
+                                className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:text-red-200 dark:hover:bg-rose-950"
+                              >
+                                <Trash2 size={14} />
+                              </button>
                             </div>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 whitespace-nowrap">
-                          <span className="px-2.5 py-1 rounded-lg bg-red-50/80 dark:bg-red-950/70 text-[#B71C1C] dark:text-red-200 font-semibold text-[11px]">
-                            {item.kategori}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3 font-bold">
-                          {item.jumlah_total}
-                        </td>
-                        <td className="px-4 py-3 text-emerald-600 font-bold">
-                          {item.jumlah_baik}
-                        </td>
-                        <td className="px-4 py-3 text-rose-600 font-bold">
-                          {item.jumlah_rusak}
-                        </td>
-                        <td className="px-4 py-3 whitespace-nowrap">
-                          {item.lokasi_simpan}
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="flex items-center justify-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => openEditAlat(item)}
-                              title="Edit Barang"
-                              className="p-1.5 rounded-lg text-slate-500 hover:text-[#D32F2F] hover:bg-red-50 dark:text-red-200 dark:hover:bg-red-950"
-                            >
-                              <Pencil size={14} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteAlat(item)}
-                              title="Hapus Barang"
-                              className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:text-red-200 dark:hover:bg-rose-950"
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1128,7 +1249,6 @@ export default function PengurusInventarisPage() {
       {/* ==================================================================== */}
       {activeTab === 'OBAT' && (
         <>
-          {/* Ringkasan Obat & Mutasi */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
             <div className="bg-white dark:bg-[#330C0F] p-4 rounded-2xl border border-slate-200/80 dark:border-red-900/60">
               <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-red-200/75">
@@ -1177,7 +1297,6 @@ export default function PengurusInventarisPage() {
             </div>
           </div>
 
-          {/* 2 Form Sejajar: Kiri = Catat Obat Masuk/Keluar (Pola Bendahara), Kanan = Daftar Jenis Obat Baru */}
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
             {/* Form 1: Transaksi Obat Masuk / Keluar */}
             <form
@@ -1243,9 +1362,7 @@ export default function PengurusInventarisPage() {
                 </div>
 
                 <div>
-                  <label className="font-bold block mb-1">
-                    Jumlah Satuan
-                  </label>
+                  <label className="font-bold block mb-1">Jumlah Satuan</label>
                   <input
                     type="number"
                     min={1}
@@ -1320,9 +1437,11 @@ export default function PengurusInventarisPage() {
                 <div>
                   <h2 className="text-sm font-extrabold flex items-center gap-1.5">
                     <Pill size={16} className="text-[#D32F2F]" />
-                    <span>Input Obat &amp; Bahan Habis Pakai Baru</span>
+                    <span>Input Master Obat &amp; Bahan Habis Pakai Baru</span>
                   </h2>
-                  
+                  <p className="text-[11px] text-slate-500 dark:text-red-200/75 mt-0.5">
+                    Daftarkan jenis obat baru beserta stok awal dan ambang batas peringatan.
+                  </p>
                 </div>
                 <span className="self-start sm:self-auto px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-red-950 font-mono font-bold text-[11px]">
                   Kode Otomatis: {nextKodeObatPreview}
@@ -1611,7 +1730,7 @@ export default function PengurusInventarisPage() {
             )}
           </div>
 
-          {/* Buku Riwayat Mutasi Obat Masuk & Keluar (Pola Buku Kas Bendahara) */}
+          {/* Buku Riwayat Mutasi Obat Masuk & Keluar */}
           <div className="bg-white dark:bg-[#330C0F] rounded-2xl border border-slate-200/80 dark:border-red-900/60 overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-100 dark:border-red-900/60 flex items-center justify-between">
               <h3 className="text-xs font-extrabold flex items-center gap-1.5">
@@ -1735,7 +1854,7 @@ export default function PengurusInventarisPage() {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="font-bold block mb-1">Kondisi Baik</label>
+                <label className="font-bold block mb-1">Jumlah Baik</label>
                 <input
                   type="number"
                   min={0}
@@ -1751,7 +1870,7 @@ export default function PengurusInventarisPage() {
                 />
               </div>
               <div>
-                <label className="font-bold block mb-1">Kondisi Rusak</label>
+                <label className="font-bold block mb-1">Jumlah Rusak</label>
                 <input
                   type="number"
                   min={0}
@@ -1766,6 +1885,30 @@ export default function PengurusInventarisPage() {
                   className="w-full px-3 py-2 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
                 />
               </div>
+            </div>
+            <div>
+              <label className="font-bold block mb-1">Tingkat Kerusakan</label>
+              <select
+                disabled={!hasEditRusakInput}
+                value={hasEditRusakInput ? editAlatForm.tingkat_rusak : ''}
+                onChange={(e) =>
+                  setEditAlatForm({
+                    ...editAlatForm,
+                    tingkat_rusak: e.target.value as TingkatRusak,
+                  })
+                }
+                className="w-full px-3 py-2 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {!hasEditRusakInput ? (
+                  <option value="">- (Tidak Ada Rusak)</option>
+                ) : (
+                  TINGKAT_RUSAK_OPTIONS.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))
+                )}
+              </select>
             </div>
             <div>
               <label className="font-bold block mb-1">Lokasi Simpan</label>
