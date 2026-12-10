@@ -37,7 +37,14 @@ type ExtendedAdminMember = AdminMember & {
   role?: string | null;
 };
 
-const PAGE_LIMIT = 15;
+const DEFAULT_PAGE_LIMIT = 50;
+const PAGE_LIMIT_OPTIONS = [
+  { label: '15', value: 15 },
+  { label: '30', value: 30 },
+  { label: '50', value: 50 },
+  { label: '100', value: 100 },
+  { label: 'Semua (500)', value: 500 },
+] as const;
 
 const JABATAN_OPTIONS = [
   'Anggota',
@@ -108,6 +115,7 @@ export default function AdminMembersPage() {
   const [statusFilter, setStatusFilter] = useState('');
   const [angkatanFilter, setAngkatanFilter] = useState('');
   const [page, setPage] = useState(1);
+  const [pageLimit, setPageLimit] = useState<number>(DEFAULT_PAGE_LIMIT);
   const [totalPages, setTotalPages] = useState(1);
   const [total, setTotal] = useState(0);
 
@@ -145,22 +153,40 @@ export default function AdminMembersPage() {
     try {
       const res = await api.getAdminMembers({
         page,
-        limit: PAGE_LIMIT,
+        limit: pageLimit,
         search: search.trim(),
         kelas: kelasFilter.trim(),
         status: statusFilter,
         angkatan: angkatanFilter.trim(),
       });
-      setMembers((res.data || []) as ExtendedAdminMember[]);
-      setTotalPages(Math.max(1, res.totalPages || 1));
-      setTotal(res.total ?? (res.data ? res.data.length : 0));
+      const fetchedList = (res.data || []) as ExtendedAdminMember[];
+      const resolvedTotal =
+        typeof res.total === 'number' && res.total >= fetchedList.length
+          ? res.total
+          : fetchedList.length;
+      const resolvedTotalPages = Math.max(
+        1,
+        res.totalPages || Math.ceil(resolvedTotal / pageLimit) || 1
+      );
+
+      setMembers(fetchedList);
+      setTotal(resolvedTotal);
+      setTotalPages(resolvedTotalPages);
     } catch (e: unknown) {
       if (handleUnauthorized(e)) return;
       toast.error(getErrorMessage(e, 'Gagal memuat data anggota'));
     } finally {
       setLoading(false);
     }
-  }, [page, search, kelasFilter, statusFilter, angkatanFilter, handleUnauthorized]);
+  }, [
+    page,
+    pageLimit,
+    search,
+    kelasFilter,
+    statusFilter,
+    angkatanFilter,
+    handleUnauthorized,
+  ]);
 
   useEffect(() => {
     const timer = window.setTimeout(fetchMembers, 250);
@@ -486,8 +512,8 @@ export default function AdminMembersPage() {
     );
   };
 
-  const startItem = total === 0 ? 0 : (page - 1) * PAGE_LIMIT + 1;
-  const endItem = Math.min(page * PAGE_LIMIT, total);
+  const startItem = total === 0 ? 0 : (page - 1) * pageLimit + 1;
+  const endItem = Math.min(page * pageLimit, total);
 
   return (
     <div className="space-y-5">
@@ -970,11 +996,33 @@ export default function AdminMembersPage() {
 
         {/* PAGINATION */}
         <div className="px-4 py-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50/50 dark:bg-slate-950/40">
-          <span className="text-slate-500 dark:text-slate-400">
-            Menampilkan <b className="text-slate-800 dark:text-slate-200">{startItem}</b>–
-            <b className="text-slate-800 dark:text-slate-200">{endItem}</b> dari{' '}
-            <b className="text-slate-800 dark:text-slate-200">{total}</b> anggota
-          </span>
+          <div className="flex flex-wrap items-center gap-2 text-slate-500 dark:text-slate-400">
+            <span>
+              Menampilkan <b className="text-slate-800 dark:text-slate-200">{startItem}</b>–
+              <b className="text-slate-800 dark:text-slate-200">{endItem}</b> dari{' '}
+              <b className="text-slate-800 dark:text-slate-200">{total}</b> anggota
+            </span>
+            <span className="hidden sm:inline text-slate-300 dark:text-slate-700">•</span>
+            <label className="inline-flex items-center gap-1.5">
+              <span>Per hal:</span>
+              <select
+                aria-label="Jumlah anggota per halaman"
+                value={pageLimit}
+                disabled={loading}
+                onChange={(e) => {
+                  setPage(1);
+                  setPageLimit(Number(e.target.value));
+                }}
+                className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#D32F2F] transition"
+              >
+                {PAGE_LIMIT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
           <div className="flex items-center gap-1.5">
             <span className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px] font-mono font-bold text-slate-600 dark:text-slate-300">
               Hal. {page} / {totalPages}
