@@ -384,6 +384,15 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  updateAdminMemberJabatan: (id: number, jabatan: string) =>
+    apiFetch<{ message: string; data: AdminMember }>(
+      `/api/admin/members/${id}/jabatan`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ jabatan }),
+      }
+    ),
+
   archiveAdminMember: (id: number) =>
     apiFetch<AdminMember>(`/api/admin/members/${id}`, {
       method: 'DELETE',

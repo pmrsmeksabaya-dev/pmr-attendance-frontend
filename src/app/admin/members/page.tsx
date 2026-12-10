@@ -207,26 +207,42 @@ export default function AdminMembersPage() {
 
     setUpdatingJabatanId(member.id);
     try {
-      const baseUrl = (process.env.NEXT_PUBLIC_API_URL || '').replace(/\/$/, '');
-      const token = getAuthToken();
+      const apiClient = api as unknown as {
+        updateAdminMemberJabatan?: (id: number, jabatan: string) => Promise<unknown>;
+        updateAdminMember?: (id: number, payload: { jabatan: string }) => Promise<unknown>;
+      };
 
-      const res = await fetch(`${baseUrl}/api/admin/members/${member.id}/jabatan`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ jabatan: nextJabatan }),
-      });
+      if (typeof apiClient.updateAdminMemberJabatan === 'function') {
+        await apiClient.updateAdminMemberJabatan(member.id, nextJabatan);
+      } else if (typeof apiClient.updateAdminMember === 'function') {
+        await apiClient.updateAdminMember(member.id, { jabatan: nextJabatan });
+      } else {
+        const baseUrl = (
+          process.env.NEXT_PUBLIC_API_URL ||
+          process.env.NEXT_PUBLIC_API_BASE_URL ||
+          process.env.NEXT_PUBLIC_BACKEND_URL ||
+          ''
+        ).replace(/\/$/, '');
+        const token = getAuthToken();
 
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        if (res.status === 401) {
-          clearSession();
-          router.replace('/admin/login');
-          return;
+        const res = await fetch(`${baseUrl}/api/admin/members/${member.id}/jabatan`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({ jabatan: nextJabatan }),
+        });
+
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (res.status === 401) {
+            clearSession();
+            router.replace('/admin/login');
+            return;
+          }
+          throw new Error(body?.error || body?.message || 'Gagal memperbarui jabatan');
         }
-        throw new Error(body?.error || body?.message || 'Gagal memperbarui jabatan');
       }
 
       setMembers((prev) =>
@@ -236,6 +252,7 @@ export default function AdminMembersPage() {
       );
       toast.success(`Jabatan ${member.nama} diubah menjadi ${nextJabatan}`);
     } catch (err: unknown) {
+      if (handleUnauthorized(err)) return;
       toast.error(getErrorMessage(err, 'Gagal mengubah jabatan anggota'));
     } finally {
       setUpdatingJabatanId(null);
