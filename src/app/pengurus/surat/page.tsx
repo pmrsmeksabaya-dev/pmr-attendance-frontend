@@ -606,13 +606,24 @@ export default function PengurusSuratPage() {
       : parsed.getMonth();
     const romanMonth = ROMAN_MONTHS[monthIndex];
 
-    const keluarYearCount = items.filter(
+    const keluarYearItems = items.filter(
       (i) =>
         i.jenis_surat === 'KELUAR' &&
         (i.tanggal_surat || '').startsWith(String(year))
-    ).length;
-    const seq = String(keluarYearCount + 1).padStart(3, '0');
-    return `${seq}/PMR-WIRA/SMKN1-PGB/${romanMonth}/${year}`;
+    );
+
+    const maxSeq = keluarYearItems.reduce((max, item) => {
+      const match = String(item.nomor_surat || '').match(/^(\d{1,4})\//);
+      const num = match ? parseInt(match[1], 10) : 0;
+      return num > max ? num : max;
+    }, 0);
+
+    const nextNumber =
+      keluarYearItems.length === 0
+        ? 53
+        : Math.max(keluarYearItems.length, maxSeq) + 1;
+    const seq = String(nextNumber).padStart(3, '0');
+    return `${seq}/A/-/PMR/SMKN.1/Pr.By/${romanMonth}/${year}`;
   };
 
   const nextNomorPreview = useMemo(
@@ -1097,7 +1108,7 @@ export default function PengurusSuratPage() {
 
     exportToExcel('Buku_Agenda_Surat_PMR_Wira', 'Agenda Surat', filteredItems, [
       { header: 'Jenis', key: 'jenis_surat', width: 12 },
-      { header: 'Nomor Surat', key: 'nomor_surat', width: 28 },
+      { header: 'Nomor Surat', key: 'nomor_surat', width: 32 },
       { header: 'Lampiran', key: (r) => r.lampiran || '-', width: 18 },
       {
         header: 'Tanggal Surat',
@@ -1310,7 +1321,7 @@ export default function PengurusSuratPage() {
             <input
               required
               disabled={submitting}
-              placeholder="001/PMR-WIRA/SMKN1-PGB/XII/2026"
+              placeholder="053/A/-/PMR/SMKN.1/Pr.By/XII/2026"
               value={form.nomor_surat}
               onChange={(e) =>
                 setForm({ ...form, nomor_surat: e.target.value })

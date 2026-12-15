@@ -42,12 +42,45 @@ interface NotulensiItem {
   notulis?: { nama: string; jabatan?: string | null } | null;
 }
 
-const JENIS_RAPAT_LIST = [
+interface JenisRapatOption {
+  value: string;
+  label: string;
+  description: string;
+}
+
+const JENIS_RAPAT_OPTIONS: JenisRapatOption[] = [
+  {
+    value: 'Rapat Rutin',
+    label: 'Rapat Rutin — Berkala',
+    description: 'Rapat berkala mingguan/bulanan pengurus dan anggota PMR.',
+  },
+  {
+    value: 'Rapat Kegiatan',
+    label: 'Rapat Kegiatan — Ketika Mau Melakukan Kegiatan',
+    description: 'Persiapan, pembagian panitia, dan teknis pelaksanaan kegiatan.',
+  },
+  {
+    value: 'Rapat Khusus',
+    label: 'Rapat Khusus — Untuk Hal Penting/Mendesak',
+    description: 'Pembahasan hal penting, darurat, atau keputusan mendesak.',
+  },
+  {
+    value: 'Rapat Tahunan',
+    label: 'Rapat Tahunan — Evaluasi Kegiatan & Keuangan',
+    description: 'Evaluasi menyeluruh program kerja, kegiatan, dan laporan keuangan.',
+  },
+  {
+    value: 'Lain-lain',
+    label: 'Lain-lain — Jenis Rapat Lainnya',
+    description: 'Jenis rapat di luar empat kategori utama di atas.',
+  },
+];
+
+const CORE_JENIS_VALUES = [
   'Rapat Rutin',
-  'Rapat Pengurus Inti',
-  'Rapat Koordinasi Kegiatan',
-  'Rapat Evaluasi',
-  'Musyawarah Unit',
+  'Rapat Kegiatan',
+  'Rapat Khusus',
+  'Rapat Tahunan',
 ];
 
 function getTodayWitaDate(): string {
@@ -106,6 +139,7 @@ export default function PengurusNotulensiPage() {
     waktu_selesai: '17:00',
     tempat: 'Ruang UKS PMR',
     jenis_rapat: 'Rapat Rutin',
+    jenis_rapat_lainnya: '',
     agenda: '',
     pimpinan_rapat: '',
     jumlah_hadir: '15',
@@ -116,7 +150,9 @@ export default function PengurusNotulensiPage() {
 
   // Modal Detail & Edit
   const [viewingItem, setViewingItem] = useState<NotulensiItem | null>(null);
-  const [editingItem, setEditingItem] = useState<NotulensiItem | null>(null);
+  const [editingItem, setEditingItem] = useState<
+    (NotulensiItem & { jenis_rapat_lainnya?: string }) | null
+  >(null);
   const [updating, setUpdating] = useState(false);
 
   const loadData = async (isManual = false) => {
@@ -164,13 +200,18 @@ export default function PengurusNotulensiPage() {
   const filteredItems = useMemo(() => {
     return items.filter((item) => {
       const matchJenis =
-        filterJenis === 'ALL' || item.jenis_rapat === filterJenis;
+        filterJenis === 'ALL'
+          ? true
+          : filterJenis === 'Lain-lain'
+            ? !CORE_JENIS_VALUES.includes(item.jenis_rapat)
+            : item.jenis_rapat === filterJenis;
       const matchStatus =
         filterStatus === 'ALL' || item.status === filterStatus;
       const q = searchQuery.toLowerCase().trim();
       const matchQuery =
         !q ||
         item.agenda.toLowerCase().includes(q) ||
+        item.jenis_rapat.toLowerCase().includes(q) ||
         item.isi_notulensi.toLowerCase().includes(q) ||
         (item.tempat || '').toLowerCase().includes(q) ||
         (item.pimpinan_rapat || '').toLowerCase().includes(q) ||
@@ -179,6 +220,13 @@ export default function PengurusNotulensiPage() {
     });
   }, [items, filterJenis, filterStatus, searchQuery]);
 
+  const selectedJenisInfo = useMemo(
+    () =>
+      JENIS_RAPAT_OPTIONS.find((opt) => opt.value === form.jenis_rapat) ||
+      JENIS_RAPAT_OPTIONS[0],
+    [form.jenis_rapat]
+  );
+
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.agenda.trim() || !form.isi_notulensi.trim()) {
@@ -186,12 +234,19 @@ export default function PengurusNotulensiPage() {
       return;
     }
 
+    const finalJenisRapat =
+      form.jenis_rapat === 'Lain-lain'
+        ? form.jenis_rapat_lainnya.trim() || 'Lain-lain'
+        : form.jenis_rapat;
+
     setSubmitting(true);
     try {
+      const { jenis_rapat_lainnya: _unused, ...restForm } = form;
       await apiFetch('/api/pengurus/notulensi', {
         method: 'POST',
         body: JSON.stringify({
-          ...form,
+          ...restForm,
+          jenis_rapat: finalJenisRapat,
           agenda: form.agenda.trim(),
           tempat: form.tempat.trim(),
           pimpinan_rapat: form.pimpinan_rapat.trim() || null,
@@ -207,6 +262,7 @@ export default function PengurusNotulensiPage() {
         waktu_selesai: '17:00',
         tempat: 'Ruang UKS PMR',
         jenis_rapat: 'Rapat Rutin',
+        jenis_rapat_lainnya: '',
         agenda: '',
         pimpinan_rapat: '',
         jumlah_hadir: '15',
@@ -223,8 +279,14 @@ export default function PengurusNotulensiPage() {
   };
 
   const openEditModal = (item: NotulensiItem) => {
+    const isCoreJenis = CORE_JENIS_VALUES.includes(item.jenis_rapat);
     setEditingItem({
       ...item,
+      jenis_rapat: isCoreJenis ? item.jenis_rapat : 'Lain-lain',
+      jenis_rapat_lainnya:
+        !isCoreJenis && item.jenis_rapat !== 'Lain-lain'
+          ? item.jenis_rapat
+          : '',
       tanggal_rapat: String(item.tanggal_rapat || '').slice(0, 10),
       waktu_mulai: normalizeTimeInput(item.waktu_mulai),
       waktu_selesai: normalizeTimeInput(item.waktu_selesai),
@@ -239,12 +301,19 @@ export default function PengurusNotulensiPage() {
       return;
     }
 
+    const finalJenisRapat =
+      editingItem.jenis_rapat === 'Lain-lain'
+        ? (editingItem.jenis_rapat_lainnya || '').trim() || 'Lain-lain'
+        : editingItem.jenis_rapat;
+
     setUpdating(true);
     try {
+      const { jenis_rapat_lainnya: _unused, ...restEditing } = editingItem;
       await apiFetch(`/api/pengurus/notulensi/${editingItem.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
-          ...editingItem,
+          ...restEditing,
+          jenis_rapat: finalJenisRapat,
           agenda: editingItem.agenda.trim(),
           tempat: editingItem.tempat.trim(),
           pimpinan_rapat: editingItem.pimpinan_rapat?.trim() || null,
@@ -447,12 +516,27 @@ export default function PengurusNotulensiPage() {
               }
               className="w-full px-3 py-2 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
             >
-              {JENIS_RAPAT_LIST.map((j) => (
-                <option key={j} value={j}>
-                  {j}
+              {JENIS_RAPAT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
                 </option>
               ))}
             </select>
+            <p className="text-[10px] text-slate-500 dark:text-red-200/70 mt-1 leading-snug">
+              {selectedJenisInfo.description}
+            </p>
+            {form.jenis_rapat === 'Lain-lain' && (
+              <input
+                type="text"
+                disabled={submitting}
+                placeholder="Sebutkan jenis rapat (opsional)..."
+                value={form.jenis_rapat_lainnya}
+                onChange={(e) =>
+                  setForm({ ...form, jenis_rapat_lainnya: e.target.value })
+                }
+                className="w-full mt-1.5 px-3 py-1.5 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
+              />
+            )}
           </div>
           <div>
             <label className="font-bold block mb-1">Tempat Rapat</label>
@@ -608,9 +692,9 @@ export default function PengurusNotulensiPage() {
             className="px-3 py-2 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900 font-bold"
           >
             <option value="ALL">Semua Jenis Rapat</option>
-            {JENIS_RAPAT_LIST.map((j) => (
-              <option key={j} value={j}>
-                {j}
+            {JENIS_RAPAT_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.value}
               </option>
             ))}
           </select>
@@ -923,12 +1007,27 @@ export default function PengurusNotulensiPage() {
                   }
                   className="w-full px-3 py-2 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
                 >
-                  {JENIS_RAPAT_LIST.map((j) => (
-                    <option key={j} value={j}>
-                      {j}
+                  {JENIS_RAPAT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
                     </option>
                   ))}
                 </select>
+                {editingItem.jenis_rapat === 'Lain-lain' && (
+                  <input
+                    type="text"
+                    disabled={updating}
+                    placeholder="Sebutkan jenis rapat (opsional)..."
+                    value={editingItem.jenis_rapat_lainnya || ''}
+                    onChange={(e) =>
+                      setEditingItem({
+                        ...editingItem,
+                        jenis_rapat_lainnya: e.target.value,
+                      })
+                    }
+                    className="w-full mt-1.5 px-3 py-1.5 rounded-xl border bg-slate-50 dark:bg-red-950/50 dark:border-red-900"
+                  />
+                )}
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
