@@ -1,7 +1,15 @@
 'use client';
 
 import { useEffect, useId, useState } from 'react';
-import { X, Loader2, Save, Phone, Sparkles, ShieldCheck } from 'lucide-react';
+import {
+  X,
+  Loader2,
+  Save,
+  Phone,
+  Sparkles,
+  ShieldCheck,
+  GraduationCap,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { api, AdminMember } from '@/lib/api';
 import {
@@ -9,8 +17,21 @@ import {
   extractJurusanFromKelas,
   formatKelasJurusan,
 } from '@/lib/jurusan';
+import {
+  DAFTAR_JABATAN,
+  NISN_EXACT_LENGTH,
+  NIS_MAX_LENGTH,
+  NIS_MIN_LENGTH,
+  formatNamaKapital,
+  isValidNis,
+  isValidNisn,
+  resolveJabatan,
+  sanitizeNisInput,
+  sanitizeNisnInput,
+} from '@/lib/member-format';
 
 type ExtendedAdminMember = AdminMember & {
+  nisn?: string | null;
   jabatan?: string | null;
   jenis_kelamin?: string | null;
   role?: string | null;
@@ -22,20 +43,6 @@ interface MemberFormModalProps {
   onClose: () => void;
   onSuccess: () => void;
 }
-
-const JABATAN_OPTIONS = [
-  'Anggota',
-  'Ketua',
-  'Wakil Ketua',
-  'Sekretaris',
-  'Bendahara',
-  'Ketua Divisi / Koordinator',
-  'Divisi Media',
-  'Divisi Perlengkapan',
-  'Divisi Humas',
-  'Divisi UKS',
-  'Divisi Keanggotaan',
-] as const;
 
 /**
  * Menormalkan nomor WhatsApp ke format internasional tanpa tanda '+' (628xxxx)
@@ -57,7 +64,8 @@ function getCurrentUserRole(): string {
   if (typeof window === 'undefined') return '';
   try {
     for (const key of ['pmr_user', 'user', 'auth_user', 'session_user']) {
-      const raw = window.localStorage.getItem(key);
+      const raw =
+        window.localStorage.getItem(key) || window.sessionStorage.getItem(key);
       if (raw) {
         const parsed = JSON.parse(raw);
         const r = parsed?.role || parsed?.user?.role;
@@ -67,7 +75,10 @@ function getCurrentUserRole(): string {
     const token =
       window.localStorage.getItem('token') ||
       window.localStorage.getItem('pmr_token') ||
-      window.localStorage.getItem('access_token');
+      window.localStorage.getItem('access_token') ||
+      window.sessionStorage.getItem('token') ||
+      window.sessionStorage.getItem('pmr_token') ||
+      window.sessionStorage.getItem('access_token');
     if (token && token.split('.').length === 3) {
       const payload = JSON.parse(atob(token.split('.')[1]));
       if (typeof payload?.role === 'string') return payload.role.toLowerCase();
@@ -91,6 +102,7 @@ export function MemberFormModal({
 
   const [form, setForm] = useState({
     nis: '',
+    nisn: '',
     nama: '',
     kelas: '',
     jurusan: '',
@@ -111,7 +123,9 @@ export function MemberFormModal({
 
   useEffect(() => {
     if (member) {
-      const currentStatus = member.status_anggota || 'AKTIF';
+      const currentStatus = String(member.status_anggota || 'AKTIF')
+        .trim()
+        .toUpperCase();
       const rawJurusan =
         member.jurusan &&
         member.jurusan.trim() !== '' &&
@@ -119,14 +133,12 @@ export function MemberFormModal({
           ? member.jurusan
           : member.kelas;
       const resolvedJurusan = extractJurusanFromKelas(rawJurusan);
-      const resolvedJabatan =
-        member.jabatan && member.jabatan.trim() !== ''
-          ? member.jabatan.trim()
-          : 'Anggota';
+      const resolvedJabatan = resolveJabatan(member.jabatan);
 
       setForm({
-        nis: member.nis || '',
-        nama: member.nama || '',
+        nis: sanitizeNisInput(String(member.nis || '')),
+        nisn: sanitizeNisnInput(String(member.nisn || '')),
+        nama: formatNamaKapital(member.nama || '', true) || member.nama || '',
         kelas: member.kelas || '',
         jurusan: resolvedJurusan,
         jabatan: resolvedJabatan,
@@ -141,6 +153,7 @@ export function MemberFormModal({
     } else {
       setForm({
         nis: '',
+        nisn: '',
         nama: '',
         kelas: '',
         jurusan: '',
@@ -180,15 +193,49 @@ export function MemberFormModal({
     !JURUSAN_OPTIONS.some((opt) => opt.value === form.jurusan);
   const hasCustomJabatan =
     Boolean(form.jabatan) &&
-    !(JABATAN_OPTIONS as readonly string[]).includes(form.jabatan);
+    !(DAFTAR_JABATAN as readonly string[]).includes(form.jabatan);
 
   const kelasJurusanPreview =
     form.kelas.trim() !== ''
       ? formatKelasJurusan(form.kelas.trim().toUpperCase(), form.jurusan)
       : '';
 
+  const handleStatusChange = (nextStatus: 'AKTIF' | 'NONAKTIF' | 'ALUMNI') => {
+    setForm((prev) => ({
+      ...prev,
+      status_anggota: nextStatus,
+      // Otomatis sarankan jabatan 'Alumni' bila dialihkan ke status ALUMNI dari Anggota biasa
+      jabatan:
+        nextStatus === 'ALUMNI' &&
+        (prev.jabatan === 'Anggota' || !prev.jabatan.trim()) &&
+        (DAFTAR_JABATAN as readonly string[]).includes('Alumni')
+          ? 'Alumni'
+          : prev.jabatan,
+    }));
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    const cleanNis = sanitizeNisInput(form.nis).trim();
+    if (!isValidNis(cleanNis)) {
+      toast.error(
+        `NIS wajib minimal ${NIS_MIN_LENGTH} karakter dan maksimal ${NIS_MAX_LENGTH} karakter.`
+      );
+      return;
+    }
+
+    const cleanNisn = sanitizeNisnInput(form.nisn);
+    if (cleanNisn && !isValidNisn(cleanNisn)) {
+      toast.error(`NISN harus tepat ${NISN_EXACT_LENGTH} digit angka.`);
+      return;
+    }
+
+    const cleanNama = formatNamaKapital(form.nama, true);
+    if (!cleanNama) {
+      toast.error('Nama Lengkap wajib diisi.');
+      return;
+    }
 
     const cleanWa = normalizeWhatsappNumber(form.nomor_whatsapp);
     if (cleanWa.length < 10 || cleanWa.length > 15) {
@@ -202,12 +249,14 @@ export function MemberFormModal({
     const cleanKelas = form.kelas.trim().toUpperCase();
     const rawJurusan = form.jurusan.trim() || cleanKelas;
     const finalJurusan = extractJurusanFromKelas(rawJurusan);
-    const finalJabatan = form.jabatan.trim() || 'Anggota';
+    const finalJabatan = resolveJabatan(form.jabatan);
 
     try {
       if (isEdit && member) {
-        const updatePayload: Record<string, any> = {
-          nama: form.nama.trim(),
+        const updatePayload: Record<string, unknown> = {
+          nis: cleanNis,
+          nisn: cleanNisn || null,
+          nama: cleanNama,
           kelas: cleanKelas,
           jurusan: finalJurusan,
           jenis_kelamin: form.jenis_kelamin,
@@ -220,28 +269,34 @@ export function MemberFormModal({
         }
 
         await api.updateAdminMember(member.id, updatePayload);
-        toast.success(`Data ${form.nama.trim()} berhasil diperbarui`);
+        toast.success(`Data ${cleanNama} berhasil diperbarui`);
       } else {
-        const createPayload: Record<string, any> = {
-          nis: form.nis.trim(),
-          nama: form.nama.trim(),
+        const createPayload: Record<string, unknown> = {
+          nis: cleanNis,
+          nisn: cleanNisn || null,
+          nama: cleanNama,
           kelas: cleanKelas,
           jurusan: finalJurusan,
           jenis_kelamin: form.jenis_kelamin,
           nomor_whatsapp: cleanWa,
           angkatan: String(form.angkatan).trim(),
+          status_anggota: form.status_anggota,
         };
         if (canManageJabatan) {
           createPayload.jabatan = finalJabatan;
         }
 
-        await api.createAdminMember(createPayload as any);
-        toast.success(`Anggota ${form.nama.trim()} berhasil ditambahkan`);
+        await api.createAdminMember(
+          createPayload as unknown as Parameters<typeof api.createAdminMember>[0]
+        );
+        toast.success(`Anggota ${cleanNama} berhasil ditambahkan`);
       }
       onSuccess();
       onClose();
-    } catch (err: any) {
-      toast.error(err?.message || 'Gagal menyimpan data anggota');
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : 'Gagal menyimpan data anggota';
+      toast.error(message);
     } finally {
       setLoading(false);
     }
@@ -260,7 +315,7 @@ export function MemberFormModal({
         onClick={loading ? undefined : onClose}
       />
 
-      <div className="relative z-10 w-full sm:max-w-lg bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200/80 overflow-hidden max-h-[92dvh] flex flex-col animate-in fade-in zoom-in-95 duration-150">
+      <div className="relative z-10 w-full sm:max-w-lg bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden max-h-[92dvh] flex flex-col animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="bg-gradient-to-r from-[#D32F2F] to-red-800 px-5 py-4 text-white flex items-center justify-between shrink-0">
           <div>
@@ -269,7 +324,7 @@ export function MemberFormModal({
             </h2>
             <p className="text-[11px] text-white/85">
               {isEdit
-                ? `NIS: ${member?.nis}`
+                ? `NIS: ${member?.nis}${form.nisn ? ` • NISN: ${form.nisn}` : ''}`
                 : 'Akun login & role anggota otomatis dibuat'}
             </p>
           </div>
@@ -286,9 +341,9 @@ export function MemberFormModal({
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-5 space-y-3.5 overflow-y-auto">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
                 NIS *
               </label>
               <input
@@ -296,20 +351,43 @@ export function MemberFormModal({
                 inputMode="numeric"
                 required
                 disabled={isEdit || loading}
+                minLength={NIS_MIN_LENGTH}
+                maxLength={NIS_MAX_LENGTH}
                 value={form.nis}
                 onChange={(e) =>
                   setForm({
                     ...form,
-                    nis: e.target.value.replace(/[^a-zA-Z0-9.-]/g, ''),
+                    nis: sanitizeNisInput(e.target.value),
                   })
                 }
-                placeholder="Contoh: 241051"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white border border-slate-200 text-sm font-mono text-slate-900 disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
+                placeholder="Min. 5 digit"
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm font-mono text-slate-900 dark:text-white disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
+                NISN (10 digit)
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                disabled={loading}
+                maxLength={NISN_EXACT_LENGTH}
+                value={form.nisn}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    nisn: sanitizeNisnInput(e.target.value),
+                  })
+                }
+                placeholder="0081234567"
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
                 Angkatan *
               </label>
               <input
@@ -327,13 +405,20 @@ export function MemberFormModal({
                   })
                 }
                 placeholder="2026"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white border border-slate-200 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
               />
             </div>
           </div>
 
+          {form.nisn && !isValidNisn(form.nisn) && (
+            <p className="text-[11px] text-amber-600 dark:text-amber-400 -mt-2">
+              NISN harus tepat {NISN_EXACT_LENGTH} digit angka (terisi{' '}
+              {form.nisn.length}/10).
+            </p>
+          )}
+
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
               Nama Lengkap *
             </label>
             <input
@@ -341,15 +426,20 @@ export function MemberFormModal({
               required
               disabled={loading}
               value={form.nama}
-              onChange={(e) => setForm({ ...form, nama: e.target.value })}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  nama: formatNamaKapital(e.target.value, false),
+                })
+              }
               placeholder="Nama lengkap siswa"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
             />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
                 Kelas *
               </label>
               <input
@@ -375,13 +465,13 @@ export function MemberFormModal({
                           : prev.jurusan,
                   }));
                 }}
-                placeholder="Contoh: XII-RPL 2"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
+                placeholder="Contoh: XI TJKT 1"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
               />
             </div>
 
             <div>
-              <label className="flex items-center gap-1 text-xs font-bold text-slate-700 mb-1">
+              <label className="flex items-center gap-1 text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
                 <span>Jurusan *</span>
                 <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#D32F2F]">
                   <Sparkles size={10} /> Otomatis
@@ -392,7 +482,7 @@ export function MemberFormModal({
                 disabled={loading}
                 value={form.jurusan}
                 onChange={(e) => setForm({ ...form, jurusan: e.target.value })}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
               >
                 <option value="">-- Pilih Jurusan --</option>
                 {hasCustomJurusan && (
@@ -408,9 +498,9 @@ export function MemberFormModal({
           </div>
 
           {kelasJurusanPreview && (
-            <p className="text-[11px] text-slate-500 -mt-1.5">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 -mt-1.5">
               Tampilan profil:{' '}
-              <span className="font-semibold text-slate-800">
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
                 {kelasJurusanPreview}
               </span>
             </p>
@@ -418,7 +508,7 @@ export function MemberFormModal({
 
           {/* Jabatan Pengurus / Anggota (Hanya Admin & Owner) */}
           <div>
-            <label className="flex items-center justify-between text-xs font-bold text-slate-700 mb-1">
+            <label className="flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
               <span className="inline-flex items-center gap-1">
                 <ShieldCheck size={12} className="text-[#D32F2F]" />
                 <span>Jabatan Struktur PMR</span>
@@ -431,12 +521,12 @@ export function MemberFormModal({
               disabled={loading || !canManageJabatan}
               value={form.jabatan}
               onChange={(e) => setForm({ ...form, jabatan: e.target.value })}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white border border-slate-200 text-sm font-medium text-slate-900 disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm font-medium text-slate-900 dark:text-white disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
             >
               {hasCustomJabatan && (
                 <option value={form.jabatan}>{form.jabatan}</option>
               )}
-              {JABATAN_OPTIONS.map((jab) => (
+              {DAFTAR_JABATAN.map((jab) => (
                 <option key={jab} value={jab}>
                   {jab}
                 </option>
@@ -446,7 +536,7 @@ export function MemberFormModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="flex items-center gap-1 text-xs font-bold text-slate-700 mb-1">
+              <label className="flex items-center gap-1 text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
                 <Phone size={11} className="text-[#D32F2F]" />
                 <span>No. WhatsApp *</span>
               </label>
@@ -459,18 +549,18 @@ export function MemberFormModal({
                   setForm({ ...form, nomor_whatsapp: e.target.value })
                 }
                 placeholder="08314xxxxxxx / 628314..."
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white border border-slate-200 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
               />
               {form.nomor_whatsapp.trim() !== '' &&
                 normalizedWaPreview !== form.nomor_whatsapp.trim() && (
-                  <p className="text-[10px] text-emerald-600 font-mono mt-1">
+                  <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono mt-1">
                     Disimpan sebagai: {normalizedWaPreview}
                   </p>
                 )}
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
                 Jenis Kelamin
               </label>
               <select
@@ -482,7 +572,7 @@ export function MemberFormModal({
                     jenis_kelamin: e.target.value as 'L' | 'P',
                   })
                 }
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
               >
                 <option value="L">Laki-laki (L)</option>
                 <option value="P">Perempuan (P)</option>
@@ -490,38 +580,43 @@ export function MemberFormModal({
             </div>
           </div>
 
-          {isEdit && (
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Status Anggota
-              </label>
-              <select
-                disabled={loading}
-                value={form.status_anggota}
-                onChange={(e) =>
-                  setForm({
-                    ...form,
-                    status_anggota: e.target.value as
-                      | 'AKTIF'
-                      | 'NONAKTIF'
-                      | 'ALUMNI',
-                  })
-                }
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
-              >
-                <option value="AKTIF">AKTIF</option>
-                <option value="NONAKTIF">NONAKTIF</option>
-                <option value="ALUMNI">ALUMNI</option>
-              </select>
-            </div>
-          )}
+          <div>
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
+              Status Anggota
+            </label>
+            <select
+              disabled={loading}
+              value={form.status_anggota}
+              onChange={(e) =>
+                handleStatusChange(
+                  e.target.value as 'AKTIF' | 'NONAKTIF' | 'ALUMNI'
+                )
+              }
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] transition-all"
+            >
+              <option value="AKTIF">AKTIF (Wajib Presensi)</option>
+              <option value="NONAKTIF">NONAKTIF</option>
+              <option value="ALUMNI">ALUMNI (Bebas Presensi &amp; Auto-Alpa)</option>
+            </select>
+
+            {form.status_anggota === 'ALUMNI' && (
+              <div className="mt-2 flex items-start gap-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200/80 dark:border-indigo-800/60 px-3 py-2 text-[11px] text-indigo-800 dark:text-indigo-200">
+                <GraduationCap size={15} className="shrink-0 mt-0.5" />
+                <span>
+                  Anggota dengan status <b>ALUMNI</b> otomatis dikecualikan dari
+                  kewajiban presensi latihan/piket, pengajuan izin, maupun
+                  penandaan <b>ALPA</b> saat sesi ditutup.
+                </span>
+              </div>
+            )}
+          </div>
 
           <div className="pt-2 flex items-center justify-end gap-2">
             <button
               type="button"
               disabled={loading}
               onClick={onClose}
-              className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 disabled:opacity-50 transition"
+              className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition"
             >
               Batal
             </button>

@@ -87,6 +87,8 @@ export async function apiFetch<T = unknown>(
 
 export type LoginPortal = 'member' | 'admin' | 'pengurus';
 
+export type MemberStatus = 'AKTIF' | 'NONAKTIF' | 'ALUMNI' | string;
+
 export interface ValidateTokenResult {
   session_id: number;
   activity_id: number | null;
@@ -143,7 +145,7 @@ export interface ProfileResponse {
   jabatan: string | null;
   angkatan: string;
   role?: string;
-  status_anggota: string;
+  status_anggota: MemberStatus;
 }
 
 export interface IzinRequestItem {
@@ -166,6 +168,7 @@ export interface IzinRequestItem {
     nama: string;
     kelas: string;
     jurusan?: string | null;
+    status_anggota?: MemberStatus;
   };
 }
 
@@ -202,7 +205,7 @@ export interface AdminMember {
   no_orang_tua?: string | null;
   persetujuan_orang_tua?: boolean;
   keterangan?: string | null;
-  status_anggota?: string;
+  status_anggota?: MemberStatus;
 }
 
 export interface CreateMemberPayload {
@@ -216,6 +219,7 @@ export interface CreateMemberPayload {
   jabatan?: string;
   angkatan: string;
   role?: 'anggota' | 'pengurus' | 'admin' | 'owner' | string;
+  status_anggota?: MemberStatus;
   email?: string;
   password?: string;
   tempat_lahir?: string;
@@ -231,6 +235,7 @@ export interface CreateMemberPayload {
 
 export interface AdminStatsResponse {
   activeMembers: number;
+  alumniMembers?: number;
   totalSessions: number;
   todayPresent: number;
   dailyTrend: { date: string; count: number }[];
@@ -257,6 +262,7 @@ export interface OwnerUser {
   nama?: string | null;
   nis?: string | null;
   kelas?: string | null;
+  status_anggota?: MemberStatus;
   created_at?: string;
   role: 'anggota' | 'pengurus' | 'admin' | 'owner' | 'none';
 }
@@ -308,7 +314,15 @@ export const api = {
   verifyMagic: (token: string, portal: LoginPortal = 'member') =>
     apiFetch<{
       jwt: string;
-      user: { member_id: number; nama: string; role: string };
+      user: {
+        member_id: number;
+        nama: string;
+        role: string;
+        kelas?: string;
+        jenis_kelamin?: string;
+        jabatan?: string;
+        status_anggota?: MemberStatus;
+      };
     }>('/api/auth/verify-magic', {
       method: 'POST',
       body: JSON.stringify({ token, portal }),
@@ -377,7 +391,7 @@ export const api = {
 
   updateAdminMember: (
     id: number,
-    payload: Partial<CreateMemberPayload> & { status_anggota?: string }
+    payload: Partial<CreateMemberPayload> & { status_anggota?: MemberStatus }
   ) =>
     apiFetch<AdminMember>(`/api/admin/members/${id}`, {
       method: 'PATCH',

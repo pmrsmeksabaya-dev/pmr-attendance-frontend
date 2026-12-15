@@ -66,6 +66,20 @@ function cleanMagicToken(rawToken: string | null): string {
   return trimmed.replace(/\s+/g, '');
 }
 
+function readJwtStatusAnggota(jwtToken?: string | null): string | undefined {
+  if (!jwtToken) return undefined;
+  try {
+    const parts = jwtToken.split('.');
+    if (parts.length < 2) return undefined;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const parsed = JSON.parse(atob(base64));
+    const status = String(parsed?.status_anggota || '').trim().toUpperCase();
+    return status || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function VerifyContent() {
   const router = useRouter();
   const params = useSearchParams();
@@ -75,6 +89,7 @@ function VerifyContent() {
 
   const [status, setStatus] = useState<'verifying' | 'success' | 'error'>('verifying');
   const [userName, setUserName] = useState('');
+  const [targetPath, setTargetPath] = useState(config.redirectPath);
   const [errorMsg, setErrorMsg] = useState('');
 
   // Cegah pemanggilan ganda pada React Strict Mode
@@ -112,12 +127,33 @@ function VerifyContent() {
           kelas?: string;
           jenis_kelamin?: string;
           jabatan?: string;
+          status_anggota?: string;
         };
+
+        const resolvedStatusAnggota = (
+          userPayload.status_anggota ||
+          readJwtStatusAnggota(res.jwt) ||
+          'AKTIF'
+        )
+          .trim()
+          .toUpperCase();
+
+        // Alumni yang memiliki hak akses admin/owner diarahkan langsung ke /admin
+        // jika login melalui tautan portal member default
+        const resolvedRedirect =
+          portal === 'member' &&
+          resolvedStatusAnggota === 'ALUMNI' &&
+          (role === 'admin' || role === 'owner')
+            ? '/admin'
+            : config.redirectPath;
+
+        setTargetPath(resolvedRedirect);
 
         saveSession(res.jwt, {
           member_id: userPayload.member_id as never,
           nama: userPayload.nama,
           role: rawRole as never,
+          status_anggota: resolvedStatusAnggota as never,
           ...(userPayload.kelas ? { kelas: userPayload.kelas } : {}),
           ...(userPayload.jenis_kelamin
             ? { jenis_kelamin: userPayload.jenis_kelamin }
@@ -145,10 +181,10 @@ function VerifyContent() {
   useEffect(() => {
     if (status !== 'success') return;
     const timer = window.setTimeout(() => {
-      router.replace(config.redirectPath);
+      router.replace(targetPath);
     }, 1050);
     return () => window.clearTimeout(timer);
-  }, [status, router, config.redirectPath]);
+  }, [status, router, targetPath]);
 
   return (
     <div className="flex flex-col items-center justify-center min-h-[75vh] px-4 py-6 text-slate-900 dark:text-white">
@@ -210,7 +246,7 @@ function VerifyContent() {
             </p>
 
             <Link
-              href={config.redirectPath}
+              href={targetPath}
               className="mt-5 w-full inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white py-3.5 px-4 rounded-2xl text-sm font-bold shadow-md shadow-emerald-600/20 transition-all"
             >
               <span>Lanjut ke Dashboard</span>

@@ -21,6 +21,7 @@ import {
   AlertTriangle,
   FileCheck2,
   Layers,
+  GraduationCap,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, ProfileResponse, HistoryResponse, ApiError } from '@/lib/api';
@@ -35,6 +36,28 @@ interface SessionMember {
   kelas?: string;
   jenis_kelamin?: string;
   jabatan?: string;
+  status_anggota?: string;
+}
+
+function readJwtClaims(token?: string | null): {
+  status_anggota?: string;
+  role?: string;
+} {
+  if (!token) return {};
+  try {
+    const parts = token.split('.');
+    if (parts.length < 2) return {};
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const parsed = JSON.parse(atob(base64));
+    return {
+      status_anggota: parsed?.status_anggota
+        ? String(parsed.status_anggota).trim().toUpperCase()
+        : undefined,
+      role: parsed?.role ? String(parsed.role).trim().toLowerCase() : undefined,
+    };
+  } catch {
+    return {};
+  }
 }
 
 const ROLE_BADGES: Record<string, { label: string; style: string }> = {
@@ -71,7 +94,13 @@ export default function BerandaPage() {
     }
 
     const initialUser = getUser() as SessionMember | null;
-    setSessionUser(initialUser);
+    const claims = readJwtClaims(getJwt());
+    setSessionUser({
+      ...initialUser,
+      status_anggota:
+        initialUser?.status_anggota || claims.status_anggota || 'AKTIF',
+      role: initialUser?.role || claims.role || 'anggota',
+    });
 
     let cancelled = false;
 
@@ -94,16 +123,24 @@ export default function BerandaPage() {
           const prof = profileRes.value;
           setProfile(prof);
 
-          // Sinkronkan atribut kelas/jabatan ke sesi lokal agar halaman bukti presensi & sidebar lengkap
+          // Sinkronkan atribut kelas/jabatan/status_anggota ke sesi lokal
           const jwt = getJwt();
           const existingUser = getUser();
           if (jwt && existingUser) {
+            const profWithStatus = prof as ProfileResponse & {
+              status_anggota?: string;
+              role?: string;
+            };
             const updatedSession = {
               ...existingUser,
               nama: prof.nama || existingUser.nama,
               ...(prof.kelas ? { kelas: prof.kelas } : {}),
               ...(prof.jenis_kelamin ? { jenis_kelamin: prof.jenis_kelamin } : {}),
               ...(prof.jabatan ? { jabatan: prof.jabatan } : {}),
+              ...(profWithStatus.status_anggota
+                ? { status_anggota: profWithStatus.status_anggota }
+                : {}),
+              ...(profWithStatus.role ? { role: profWithStatus.role } : {}),
             };
             saveSession(jwt, updatedSession as never);
             setSessionUser(updatedSession as SessionMember);
@@ -155,7 +192,30 @@ export default function BerandaPage() {
     );
   }
 
-  const currentRole = (sessionUser?.role || 'anggota').toLowerCase();
+  const claims = readJwtClaims(getJwt());
+  const profWithStatus = profile as (ProfileResponse & {
+    status_anggota?: string;
+    role?: string;
+  }) | null;
+
+  const currentRole = String(
+    profWithStatus?.role || sessionUser?.role || claims.role || 'anggota'
+  )
+    .trim()
+    .toLowerCase();
+
+  const memberStatus = String(
+    profWithStatus?.status_anggota ||
+      sessionUser?.status_anggota ||
+      claims.status_anggota ||
+      'AKTIF'
+  )
+    .trim()
+    .toUpperCase();
+
+  const isAlumniExempt = memberStatus === 'ALUMNI';
+  const isActiveMember = memberStatus === 'AKTIF';
+
   const badge = ROLE_BADGES[currentRole] || ROLE_BADGES.anggota;
   const canAccessPengurus = ['pengurus', 'admin', 'owner'].includes(currentRole);
   const canAccessAdmin = ['admin', 'owner'].includes(currentRole);
@@ -197,12 +257,18 @@ export default function BerandaPage() {
               <ShieldCheck size={13} />
               <span>{badge.label}</span>
             </span>
+            {isAlumniExempt && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-500/30 text-indigo-100 border border-indigo-300/40 backdrop-blur-md">
+                <GraduationCap size={12} />
+                <span>Alumni • Bebas Presensi</span>
+              </span>
+            )}
             {profile?.angkatan && (
               <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-semibold bg-black/20 text-white/90 border border-white/15">
                 Angkatan {profile.angkatan}
               </span>
             )}
-            {attendancePercent !== null && (
+            {!isAlumniExempt && attendancePercent !== null && (
               <Link
                 href="/absensi/history"
                 title="Lihat rekap riwayat presensi"
@@ -274,8 +340,28 @@ export default function BerandaPage() {
         </div>
       </section>
 
+      {/* KARTU INFO STATUS ALUMNI */}
+      {isAlumniExempt && (
+        <section className="rounded-3xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border border-indigo-200/80 dark:border-indigo-800/60 p-4 sm:p-5 shadow-2xs flex items-start gap-3.5">
+          <div className="w-11 h-11 rounded-2xl bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200/70 dark:border-indigo-800/60 flex items-center justify-center shrink-0 text-indigo-600 dark:text-indigo-300">
+            <GraduationCap size={22} />
+          </div>
+          <div className="space-y-1 text-xs sm:text-sm">
+            <p className="font-extrabold text-slate-900 dark:text-white">
+              Status Keanggotaan: ALUMNI
+            </p>
+            <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+              Akun alumni dikecualikan dari kewajiban pemindaian QR absensi
+              harian/latihan serta tidak tercatat <strong>ALPA</strong>. Anda
+              tetap dapat melihat arsip riwayat dan mengakses portal sesuai hak
+              akses role Anda.
+            </p>
+          </div>
+        </section>
+      )}
+
       {/* RINGKASAN KEHADIRAN SINGKAT */}
-      {historySummary && (
+      {historySummary && (!isAlumniExempt || totalSessions > 0) && (
         <section
           aria-label="Ringkasan Kehadiran"
           className="grid grid-cols-4 gap-2 sm:gap-3"
@@ -311,7 +397,7 @@ export default function BerandaPage() {
           </Link>
 
           <Link
-            href="/absensi/izin"
+            href={isActiveMember ? '/absensi/izin' : '/absensi/history'}
             className="rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-800 p-3 text-center hover:border-sky-400/60 transition"
           >
             <div className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-sky-50 dark:bg-sky-950/70 text-sky-600 dark:text-sky-400 mb-1">
@@ -343,84 +429,138 @@ export default function BerandaPage() {
       )}
 
       {/* MENU AKSI UTAMA */}
-      <section className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
-        {/* Tombol Scan QR (Primary Action) */}
-        <Link
-          href="/absensi/scan"
-          className="col-span-2 sm:col-span-1 group relative overflow-hidden rounded-2xl bg-gradient-to-br from-red-50/90 via-white to-white dark:from-red-950/35 dark:via-slate-900 dark:to-slate-900 backdrop-blur-sm p-5 shadow-sm border border-red-200/90 dark:border-red-900/60 hover:border-[#D32F2F] dark:hover:border-red-500 hover:shadow-md active:scale-[0.98] transition-all"
-        >
-          <div className="flex items-start justify-between">
-            <div className="w-12 h-12 rounded-2xl bg-[#D32F2F] text-white shadow-md shadow-red-600/20 flex items-center justify-center group-hover:scale-105 transition-transform">
-              <QrCode size={24} />
+      {isActiveMember ? (
+        <section className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
+          {/* Tombol Scan QR (Primary Action) */}
+          <Link
+            href="/absensi/scan"
+            className="col-span-2 sm:col-span-1 group relative overflow-hidden rounded-2xl bg-gradient-to-br from-red-50/90 via-white to-white dark:from-red-950/35 dark:via-slate-900 dark:to-slate-900 backdrop-blur-sm p-5 shadow-sm border border-red-200/90 dark:border-red-900/60 hover:border-[#D32F2F] dark:hover:border-red-500 hover:shadow-md active:scale-[0.98] transition-all"
+          >
+            <div className="flex items-start justify-between">
+              <div className="w-12 h-12 rounded-2xl bg-[#D32F2F] text-white shadow-md shadow-red-600/20 flex items-center justify-center group-hover:scale-105 transition-transform">
+                <QrCode size={24} />
+              </div>
+              <ArrowUpRight
+                size={18}
+                className="text-[#D32F2F]/70 dark:text-red-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all"
+              />
             </div>
-            <ArrowUpRight
-              size={18}
-              className="text-[#D32F2F]/70 dark:text-red-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all"
-            />
-          </div>
-          <div className="mt-4">
-            <div className="flex items-center gap-1.5">
-              <p className="font-extrabold text-base tracking-tight text-slate-900 dark:text-white">
-                Scan QR
+            <div className="mt-4">
+              <div className="flex items-center gap-1.5">
+                <p className="font-extrabold text-base tracking-tight text-slate-900 dark:text-white">
+                  Scan QR
+                </p>
+                <span className="px-1.5 py-0.5 rounded-md bg-red-100 dark:bg-red-950/80 text-[#D32F2F] dark:text-red-300 text-[10px] font-bold">
+                  Utama
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Catat kehadiran sesi
               </p>
-              <span className="px-1.5 py-0.5 rounded-md bg-red-100 dark:bg-red-950/80 text-[#D32F2F] dark:text-red-300 text-[10px] font-bold">
-                Utama
-              </span>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Catat kehadiran sesi
-            </p>
-          </div>
-        </Link>
+          </Link>
 
-        {/* Tombol Riwayat */}
-        <Link
-          href="/absensi/history"
-          className="group rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm p-5 shadow-sm border border-slate-200/80 dark:border-slate-800 hover:border-[#D32F2F]/60 dark:hover:border-red-500/70 hover:shadow-md active:scale-[0.98] transition-all"
-        >
-          <div className="flex items-start justify-between">
-            <div className="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-950/60 border border-red-100 dark:border-red-900/60 flex items-center justify-center text-[#D32F2F] dark:text-red-400 group-hover:bg-[#D32F2F] group-hover:text-white transition-colors">
-              <History size={24} />
+          {/* Tombol Riwayat */}
+          <Link
+            href="/absensi/history"
+            className="group rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm p-5 shadow-sm border border-slate-200/80 dark:border-slate-800 hover:border-[#D32F2F]/60 dark:hover:border-red-500/70 hover:shadow-md active:scale-[0.98] transition-all"
+          >
+            <div className="flex items-start justify-between">
+              <div className="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-950/60 border border-red-100 dark:border-red-900/60 flex items-center justify-center text-[#D32F2F] dark:text-red-400 group-hover:bg-[#D32F2F] group-hover:text-white transition-colors">
+                <History size={24} />
+              </div>
+              <ArrowUpRight
+                size={18}
+                className="text-slate-300 dark:text-slate-600 group-hover:text-[#D32F2F] dark:group-hover:text-red-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all"
+              />
             </div>
-            <ArrowUpRight
-              size={18}
-              className="text-slate-300 dark:text-slate-600 group-hover:text-[#D32F2F] dark:group-hover:text-red-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all"
-            />
-          </div>
-          <div className="mt-4">
-            <p className="font-bold text-base tracking-tight text-slate-900 dark:text-white">
-              Riwayat
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {totalSessions > 0 ? `${totalSessions} sesi tercatat` : 'Rekap absensi saya'}
-            </p>
-          </div>
-        </Link>
+            <div className="mt-4">
+              <p className="font-bold text-base tracking-tight text-slate-900 dark:text-white">
+                Riwayat
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {totalSessions > 0 ? `${totalSessions} sesi tercatat` : 'Rekap absensi saya'}
+              </p>
+            </div>
+          </Link>
 
-        {/* Tombol Ajukan Izin */}
-        <Link
-          href="/absensi/izin"
-          className="group rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm p-5 shadow-sm border border-slate-200/80 dark:border-slate-800 hover:border-[#D32F2F]/60 dark:hover:border-red-500/70 hover:shadow-md active:scale-[0.98] transition-all"
-        >
-          <div className="flex items-start justify-between">
-            <div className="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-950/60 border border-red-100 dark:border-red-900/60 flex items-center justify-center text-[#D32F2F] dark:text-red-400 group-hover:bg-[#D32F2F] group-hover:text-white transition-colors">
-              <FilePlus2 size={24} />
+          {/* Tombol Ajukan Izin */}
+          <Link
+            href="/absensi/izin"
+            className="group rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm p-5 shadow-sm border border-slate-200/80 dark:border-slate-800 hover:border-[#D32F2F]/60 dark:hover:border-red-500/70 hover:shadow-md active:scale-[0.98] transition-all"
+          >
+            <div className="flex items-start justify-between">
+              <div className="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-950/60 border border-red-100 dark:border-red-900/60 flex items-center justify-center text-[#D32F2F] dark:text-red-400 group-hover:bg-[#D32F2F] group-hover:text-white transition-colors">
+                <FilePlus2 size={24} />
+              </div>
+              <ArrowUpRight
+                size={18}
+                className="text-slate-300 dark:text-slate-600 group-hover:text-[#D32F2F] dark:group-hover:text-red-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all"
+              />
             </div>
-            <ArrowUpRight
-              size={18}
-              className="text-slate-300 dark:text-slate-600 group-hover:text-[#D32F2F] dark:group-hover:text-red-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all"
-            />
-          </div>
-          <div className="mt-4">
-            <p className="font-bold text-base tracking-tight text-slate-900 dark:text-white">
-              Ajukan Izin
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Izin &amp; sakit latihan
-            </p>
-          </div>
-        </Link>
-      </section>
+            <div className="mt-4">
+              <p className="font-bold text-base tracking-tight text-slate-900 dark:text-white">
+                Ajukan Izin
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Izin &amp; sakit latihan
+              </p>
+            </div>
+          </Link>
+        </section>
+      ) : (
+        <section className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          {/* Tombol Arsip Riwayat */}
+          <Link
+            href="/absensi/history"
+            className="group rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm p-5 shadow-sm border border-slate-200/80 dark:border-slate-800 hover:border-[#D32F2F]/60 dark:hover:border-red-500/70 hover:shadow-md active:scale-[0.98] transition-all"
+          >
+            <div className="flex items-start justify-between">
+              <div className="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-950/60 border border-red-100 dark:border-red-900/60 flex items-center justify-center text-[#D32F2F] dark:text-red-400 group-hover:bg-[#D32F2F] group-hover:text-white transition-colors">
+                <History size={24} />
+              </div>
+              <ArrowUpRight
+                size={18}
+                className="text-slate-300 dark:text-slate-600 group-hover:text-[#D32F2F] dark:group-hover:text-red-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all"
+              />
+            </div>
+            <div className="mt-4">
+              <p className="font-bold text-base tracking-tight text-slate-900 dark:text-white">
+                Arsip Riwayat
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {totalSessions > 0 ? `${totalSessions} catatan terdahulu` : 'Catatan keanggotaan'}
+              </p>
+            </div>
+          </Link>
+
+          {/* Pintasan Portal Admin untuk Alumni Admin/Owner */}
+          {canAccessAdmin && (
+            <Link
+              href="/admin"
+              className="group rounded-2xl bg-gradient-to-br from-red-50/90 via-white to-white dark:from-red-950/35 dark:via-slate-900 dark:to-slate-900 backdrop-blur-sm p-5 shadow-sm border border-red-200/90 dark:border-red-900/60 hover:border-[#D32F2F] dark:hover:border-red-500 hover:shadow-md active:scale-[0.98] transition-all"
+            >
+              <div className="flex items-start justify-between">
+                <div className="w-12 h-12 rounded-2xl bg-[#D32F2F] text-white shadow-md shadow-red-600/20 flex items-center justify-center group-hover:scale-105 transition-transform">
+                  <ShieldAlert size={24} />
+                </div>
+                <ArrowUpRight
+                  size={18}
+                  className="text-[#D32F2F]/70 dark:text-red-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all"
+                />
+              </div>
+              <div className="mt-4">
+                <p className="font-extrabold text-base tracking-tight text-slate-900 dark:text-white">
+                  Portal Admin
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Kelola anggota, sesi &amp; sistem
+                </p>
+              </div>
+            </Link>
+          )}
+        </section>
+      )}
 
       {/* PINTASAN PORTAL PENGURUS & ADMIN */}
       {canAccessPengurus && (
@@ -488,35 +628,37 @@ export default function BerandaPage() {
       )}
 
       {/* PANDUAN SINGKAT */}
-      <section className="rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 shadow-2xs">
-        <p className="text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-400 mb-3">
-          Cara Melakukan Absensi
-        </p>
-        <div className="space-y-2.5 text-xs text-slate-700 dark:text-slate-300">
-          <div className="flex items-center gap-2.5">
-            <span className="w-5 h-5 rounded-full bg-red-50 dark:bg-red-950/70 text-[#D32F2F] dark:text-red-400 font-bold flex items-center justify-center shrink-0 text-[11px] ring-1 ring-red-200/70 dark:ring-red-900/60">
-              1
-            </span>
-            <span>
-              Tekan kartu <strong>Scan QR</strong> untuk mengaktifkan kamera
-            </span>
+      {isActiveMember && (
+        <section className="rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 shadow-2xs">
+          <p className="text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-400 mb-3">
+            Cara Melakukan Absensi
+          </p>
+          <div className="space-y-2.5 text-xs text-slate-700 dark:text-slate-300">
+            <div className="flex items-center gap-2.5">
+              <span className="w-5 h-5 rounded-full bg-red-50 dark:bg-red-950/70 text-[#D32F2F] dark:text-red-400 font-bold flex items-center justify-center shrink-0 text-[11px] ring-1 ring-red-200/70 dark:ring-red-900/60">
+                1
+              </span>
+              <span>
+                Tekan kartu <strong>Scan QR</strong> untuk mengaktifkan kamera
+              </span>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <span className="w-5 h-5 rounded-full bg-red-50 dark:bg-red-950/70 text-[#D32F2F] dark:text-red-400 font-bold flex items-center justify-center shrink-0 text-[11px] ring-1 ring-red-200/70 dark:ring-red-900/60">
+                2
+              </span>
+              <span>
+                Arahkan kamera ke QR Code sesi latihan atau kegiatan dari pengurus
+              </span>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <span className="w-5 h-5 rounded-full bg-red-50 dark:bg-red-950/70 text-[#D32F2F] dark:text-red-400 font-bold flex items-center justify-center shrink-0 text-[11px] ring-1 ring-red-200/70 dark:ring-red-900/60">
+                3
+              </span>
+              <span>Kehadiran dan status waktu tercatat otomatis ke sistem</span>
+            </div>
           </div>
-          <div className="flex items-center gap-2.5">
-            <span className="w-5 h-5 rounded-full bg-red-50 dark:bg-red-950/70 text-[#D32F2F] dark:text-red-400 font-bold flex items-center justify-center shrink-0 text-[11px] ring-1 ring-red-200/70 dark:ring-red-900/60">
-              2
-            </span>
-            <span>
-              Arahkan kamera ke QR Code sesi latihan atau kegiatan dari pengurus
-            </span>
-          </div>
-          <div className="flex items-center gap-2.5">
-            <span className="w-5 h-5 rounded-full bg-red-50 dark:bg-red-950/70 text-[#D32F2F] dark:text-red-400 font-bold flex items-center justify-center shrink-0 text-[11px] ring-1 ring-red-200/70 dark:ring-red-900/60">
-              3
-            </span>
-            <span>Kehadiran dan status waktu tercatat otomatis ke sistem</span>
-          </div>
-        </div>
-      </section>
+        </section>
+      )}
     </div>
   );
 }

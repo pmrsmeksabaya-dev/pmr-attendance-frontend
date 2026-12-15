@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Search,
@@ -22,6 +22,9 @@ import {
   Users,
   SlidersHorizontal,
   ShieldCheck,
+  AlertTriangle,
+  ArrowLeftRight,
+  GraduationCap,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import * as XLSX from 'xlsx';
@@ -29,9 +32,24 @@ import { api, AdminMember, ApiError } from '@/lib/api';
 import { clearSession } from '@/lib/auth';
 import { MemberFormModal } from '@/components/admin/MemberFormModal';
 import { ConfirmModal } from '@/components/admin/ConfirmModal';
-import { extractJurusanFromKelas } from '@/lib/jurusan';
+import {
+  DAFTAR_JABATAN,
+  JurusanEntry,
+  PengurusMemberSyncSource,
+  buildJurusanMap,
+  formatKelasDenganSingkatan,
+  formatNamaKapital,
+  isValidNis,
+  isValidNisn,
+  mergeAdminWithPengurusRecord,
+  resolveJabatan,
+  resolveJurusanKepanjangan,
+  sanitizeNisInput,
+  sanitizeNisnInput,
+} from '@/lib/member-format';
 
 type ExtendedAdminMember = AdminMember & {
+  nisn?: string | null;
   jabatan?: string | null;
   jenis_kelamin?: string | null;
   role?: string | null;
@@ -46,31 +64,25 @@ const PAGE_LIMIT_OPTIONS = [
   { label: 'Semua (500)', value: 500 },
 ] as const;
 
-const JABATAN_OPTIONS = [
-  'Anggota',
-  'Ketua',
-  'Wakil Ketua',
-  'Sekretaris',
-  'Bendahara',
-  'Ketua Divisi / Koordinator',
-  'Divisi Media',
-  'Divisi Perlengkapan',
-  'Divisi Humas',
-  'Divisi UKS',
-  'Divisi Keanggotaan',
-] as const;
-
 function getErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof ApiError) return err.message;
   if (err instanceof Error && err.message) return err.message;
   return fallback;
 }
 
+function readStorageItem(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key) || window.sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
 function getCurrentUserRole(): string {
   if (typeof window === 'undefined') return '';
   try {
     for (const key of ['pmr_user', 'user', 'auth_user', 'session_user']) {
-      const raw = window.localStorage.getItem(key);
+      const raw = readStorageItem(key);
       if (raw) {
         const parsed = JSON.parse(raw);
         const r = parsed?.role || parsed?.user?.role;
@@ -78,9 +90,9 @@ function getCurrentUserRole(): string {
       }
     }
     const token =
-      window.localStorage.getItem('token') ||
-      window.localStorage.getItem('pmr_token') ||
-      window.localStorage.getItem('access_token');
+      readStorageItem('token') ||
+      readStorageItem('pmr_token') ||
+      readStorageItem('access_token');
     if (token && token.split('.').length === 3) {
       const payload = JSON.parse(atob(token.split('.')[1]));
       if (typeof payload?.role === 'string') return payload.role.toLowerCase();
@@ -94,20 +106,126 @@ function getCurrentUserRole(): string {
 function getAuthToken(): string {
   if (typeof window === 'undefined') return '';
   return (
-    window.localStorage.getItem('token') ||
-    window.localStorage.getItem('pmr_token') ||
-    window.localStorage.getItem('access_token') ||
+    readStorageItem('token') ||
+    readStorageItem('pmr_token') ||
+    readStorageItem('access_token') ||
     ''
   );
+}
+
+function getApiBaseUrl(): string {
+  return (
+    process.env.NEXT_PUBLIC_API_URL ||
+    process.env.NEXT_PUBLIC_API_BASE_URL ||
+    process.env.NEXT_PUBLIC_BACKEND_URL ||
+    ''
+  ).replace(/\/$/, '');
+}
+
+/**
+ * Mengambil data anggota dari Portal Pengurus untuk sinkronisasi NISN & data inti.
+ */
+async function fetchPengurusMembersLookup(): Promise<PengurusMemberSyncSource[]> {
+  try {
+    const apiClient = api as unknown as {
+      getPengurusMembers?: (params?: {
+        page?: number;
+        limit?: number;
+      }) => Promise<{ data?: PengurusMemberSyncSource[] } | PengurusMemberSyncSource[]>;
+    };
+
+    if (typeof apiClient.getPengurusMembers === 'function') {
+      const res = await apiClient.getPengurusMembers({ page: 1, limit: 500 });
+      if (Array.isArray(res)) return res;
+      if (Array.isArray(res?.data)) return res.data;
+    }
+
+    const baseUrl = getApiBaseUrl();
+    const token = getAuthToken();
+    const res = await fetch(`${baseUrl}/api/pengurus/members?page=1&limit=500`, {
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+
+    if (!res.ok) return [];
+    const body = await res.json().catch(() => null);
+    if (Array.isArray(body)) return body;
+    if (Array.isArray(body?.data)) return body.data;
+    if (Array.isArray(body?.members)) return body.members;
+  } catch {
+    // Jika endpoint pengurus belum bisa diakses, tetap lanjutkan dengan data admin
+  }
+  return [];
+}
+
+function buildPengurusIndex(list: PengurusMemberSyncSource[]) {
+  const byId = new Map<string, PengurusMemberSyncSource>();
+  const byNis = new Map<string, PengurusMemberSyncSource>();
+
+  for (const item of list) {
+    if (item.id !== undefined && item.id !== null) {
+      byId.set(String(item.id), item);
+    }
+    const cleanNis = String(item.nis ?? '').trim();
+    if (cleanNis) {
+      byNis.set(cleanNis, item);
+    }
+  }
+
+  return { byId, byNis };
+}
+
+function normalizeMemberForView(
+  m: ExtendedAdminMember,
+  jurusanList: JurusanEntry[]
+) {
+  const rawNis = String(m.nis ?? '').trim();
+  const nisValid = isValidNis(rawNis);
+
+  const rawNisn = sanitizeNisnInput(String(m.nisn ?? ''));
+  const nisnValid = isValidNisn(rawNisn, true);
+
+  const nama = formatNamaKapital(m.nama || '', true) || '-';
+
+  const rawJurusan =
+    m.jurusan && m.jurusan.trim() !== '' && m.jurusan.trim() !== '-'
+      ? m.jurusan.trim()
+      : '';
+  const jurusan = resolveJurusanKepanjangan(rawJurusan, m.kelas, jurusanList);
+  const kelas = formatKelasDenganSingkatan(
+    m.kelas,
+    jurusan || rawJurusan,
+    jurusanList
+  );
+  const jabatan = resolveJabatan(m.jabatan);
+  const statusAnggota = String(m.status_anggota || 'AKTIF').trim().toUpperCase();
+
+  return {
+    nis: rawNis || '-',
+    nisValid,
+    nisn: rawNisn || '-',
+    nisnValid,
+    nama,
+    kelas: kelas || m.kelas || '-',
+    jurusan: jurusan || '-',
+    jabatan,
+    statusAnggota,
+    isAlumni: statusAnggota === 'ALUMNI',
+  };
 }
 
 export default function AdminMembersPage() {
   const router = useRouter();
   const [members, setMembers] = useState<ExtendedAdminMember[]>([]);
+  const [pengurusMembers, setPengurusMembers] = useState<PengurusMemberSyncSource[]>([]);
   const [loading, setLoading] = useState(true);
+  const [syncingPengurus, setSyncingPengurus] = useState(false);
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [updatingJabatanId, setUpdatingJabatanId] = useState<number | null>(null);
+  const [markingAlumniId, setMarkingAlumniId] = useState<number | null>(null);
   const [currentRole, setCurrentRole] = useState<string>('');
 
   const [search, setSearch] = useState('');
@@ -126,12 +244,18 @@ export default function AdminMembersPage() {
   const [archiving, setArchiving] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const fetchSeqRef = useRef(0);
 
   useEffect(() => {
     setCurrentRole(getCurrentUserRole());
   }, []);
 
-  // Hanya admin dan owner yang bisa menetapkan/mengubah jabatan
+  // Gabungkan kamus jurusan dari data Admin dan Portal Pengurus
+  const jurusanList = useMemo(
+    () => buildJurusanMap([...members, ...pengurusMembers]),
+    [members, pengurusMembers]
+  );
+
   const canManageJabatan =
     currentRole === 'admin' || currentRole === 'owner' || currentRole === '';
 
@@ -149,17 +273,39 @@ export default function AdminMembersPage() {
   );
 
   const fetchMembers = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     try {
-      const res = await api.getAdminMembers({
-        page,
-        limit: pageLimit,
-        search: search.trim(),
-        kelas: kelasFilter.trim(),
-        status: statusFilter,
-        angkatan: angkatanFilter.trim(),
+      const [res, pengurusList] = await Promise.all([
+        api.getAdminMembers({
+          page,
+          limit: pageLimit,
+          search: search.trim(),
+          kelas: kelasFilter.trim(),
+          status: statusFilter,
+          angkatan: angkatanFilter.trim(),
+        }),
+        fetchPengurusMembersLookup(),
+      ]);
+
+      if (seq !== fetchSeqRef.current) return;
+
+      if (pengurusList.length > 0) {
+        setPengurusMembers(pengurusList);
+      }
+
+      const activePengurusList =
+        pengurusList.length > 0 ? pengurusList : pengurusMembers;
+      const { byId, byNis } = buildPengurusIndex(activePengurusList);
+
+      const fetchedList = ((res.data || []) as ExtendedAdminMember[]).map((item) => {
+        const matchedPengurus =
+          byId.get(String(item.id)) ||
+          byNis.get(String(item.nis ?? '').trim()) ||
+          null;
+        return mergeAdminWithPengurusRecord(item, matchedPengurus);
       });
-      const fetchedList = (res.data || []) as ExtendedAdminMember[];
+
       const resolvedTotal =
         typeof res.total === 'number' && res.total >= fetchedList.length
           ? res.total
@@ -173,10 +319,13 @@ export default function AdminMembersPage() {
       setTotal(resolvedTotal);
       setTotalPages(resolvedTotalPages);
     } catch (e: unknown) {
+      if (seq !== fetchSeqRef.current) return;
       if (handleUnauthorized(e)) return;
       toast.error(getErrorMessage(e, 'Gagal memuat data anggota'));
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [
     page,
@@ -185,6 +334,7 @@ export default function AdminMembersPage() {
     kelasFilter,
     statusFilter,
     angkatanFilter,
+    pengurusMembers,
     handleUnauthorized,
   ]);
 
@@ -192,6 +342,38 @@ export default function AdminMembersPage() {
     const timer = window.setTimeout(fetchMembers, 250);
     return () => window.clearTimeout(timer);
   }, [fetchMembers]);
+
+  // Sinkronisasi langsung antara Member Admin & Data Anggota Portal Pengurus
+  const handleSyncWithPengurus = async () => {
+    if (syncingPengurus) return;
+    setSyncingPengurus(true);
+    try {
+      const baseUrl = getApiBaseUrl();
+      const token = getAuthToken();
+
+      await fetch(`${baseUrl}/api/admin/members/sync-pengurus`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      }).catch(() => null);
+
+      const latestPengurus = await fetchPengurusMembersLookup();
+      setPengurusMembers(latestPengurus);
+      await fetchMembers();
+
+      toast.success(
+        `Sinkronisasi selesai (${latestPengurus.length} data anggota Portal Pengurus diperiksa).`
+      );
+    } catch (err: unknown) {
+      if (!handleUnauthorized(err)) {
+        toast.error(getErrorMessage(err, 'Gagal menyinkronkan data dengan Portal Pengurus'));
+      }
+    } finally {
+      setSyncingPengurus(false);
+    }
+  };
 
   const handleQuickChangeJabatan = async (
     member: ExtendedAdminMember,
@@ -202,8 +384,11 @@ export default function AdminMembersPage() {
       return;
     }
 
-    const currentJabatan = member.jabatan || 'Anggota';
-    if (currentJabatan === nextJabatan) return;
+    const currentJabatan = resolveJabatan(member.jabatan);
+    const normalizedNext = resolveJabatan(nextJabatan);
+    if (currentJabatan === normalizedNext) return;
+
+    const displayNama = formatNamaKapital(member.nama || '', true) || member.nama;
 
     setUpdatingJabatanId(member.id);
     try {
@@ -213,16 +398,11 @@ export default function AdminMembersPage() {
       };
 
       if (typeof apiClient.updateAdminMemberJabatan === 'function') {
-        await apiClient.updateAdminMemberJabatan(member.id, nextJabatan);
+        await apiClient.updateAdminMemberJabatan(member.id, normalizedNext);
       } else if (typeof apiClient.updateAdminMember === 'function') {
-        await apiClient.updateAdminMember(member.id, { jabatan: nextJabatan });
+        await apiClient.updateAdminMember(member.id, { jabatan: normalizedNext });
       } else {
-        const baseUrl = (
-          process.env.NEXT_PUBLIC_API_URL ||
-          process.env.NEXT_PUBLIC_API_BASE_URL ||
-          process.env.NEXT_PUBLIC_BACKEND_URL ||
-          ''
-        ).replace(/\/$/, '');
+        const baseUrl = getApiBaseUrl();
         const token = getAuthToken();
 
         const res = await fetch(`${baseUrl}/api/admin/members/${member.id}/jabatan`, {
@@ -231,13 +411,14 @@ export default function AdminMembersPage() {
             'Content-Type': 'application/json',
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
-          body: JSON.stringify({ jabatan: nextJabatan }),
+          body: JSON.stringify({ jabatan: normalizedNext }),
         });
 
         const body = await res.json().catch(() => ({}));
         if (!res.ok) {
           if (res.status === 401) {
             clearSession();
+            toast.error('Sesi admin telah berakhir, silakan login kembali.');
             router.replace('/admin/login');
             return;
           }
@@ -247,16 +428,58 @@ export default function AdminMembersPage() {
 
       setMembers((prev) =>
         prev.map((item) =>
-          item.id === member.id ? { ...item, jabatan: nextJabatan } : item
+          item.id === member.id ? { ...item, jabatan: normalizedNext } : item
         )
       );
-      toast.success(`Jabatan ${member.nama} diubah menjadi ${nextJabatan}`);
+      toast.success(`Jabatan ${displayNama} diubah menjadi ${normalizedNext}`);
     } catch (err: unknown) {
       if (handleUnauthorized(err)) return;
       toast.error(getErrorMessage(err, 'Gagal mengubah jabatan anggota'));
     } finally {
       setUpdatingJabatanId(null);
     }
+  };
+
+  const handleSetAlumniStatus = async (member: ExtendedAdminMember) => {
+    const currentStatus = String(member.status_anggota || '').toUpperCase();
+    if (currentStatus === 'ALUMNI') return;
+
+    const displayNama = formatNamaKapital(member.nama || '', true) || member.nama;
+    setMarkingAlumniId(member.id);
+    try {
+      await api.updateAdminMember(member.id, { status_anggota: 'ALUMNI' });
+      setMembers((prev) =>
+        prev.map((item) =>
+          item.id === member.id ? { ...item, status_anggota: 'ALUMNI' } : item
+        )
+      );
+      toast.success(
+        `${displayNama} ditetapkan sebagai ALUMNI (dikecualikan dari absensi & auto-alpa).`
+      );
+      if (statusFilter && statusFilter !== 'ALUMNI') {
+        fetchMembers();
+      }
+    } catch (err: unknown) {
+      if (handleUnauthorized(err)) return;
+      toast.error(getErrorMessage(err, 'Gagal menetapkan status ALUMNI'));
+    } finally {
+      setMarkingAlumniId(null);
+    }
+  };
+
+  const handleOpenEditModal = (m: ExtendedAdminMember) => {
+    const view = normalizeMemberForView(m, jurusanList);
+    setEditingMember({
+      ...m,
+      nis: sanitizeNisInput(String(m.nis ?? '')).trim(),
+      nisn: sanitizeNisnInput(String(m.nisn ?? '')),
+      nama: view.nama === '-' ? '' : view.nama,
+      kelas: view.kelas === '-' ? '' : view.kelas,
+      jurusan: view.jurusan === '-' ? '' : view.jurusan,
+      jabatan: view.jabatan,
+      status_anggota: view.statusAnggota,
+    });
+    setModalOpen(true);
   };
 
   const activeFilterCount = [
@@ -279,7 +502,9 @@ export default function AdminMembersPage() {
     setArchiving(true);
     try {
       await api.archiveAdminMember(memberToArchive.id);
-      toast.success(`Anggota ${memberToArchive.nama} berhasil dinonaktifkan`);
+      const displayNama =
+        formatNamaKapital(memberToArchive.nama || '', true) || memberToArchive.nama;
+      toast.success(`Anggota ${displayNama} berhasil dinonaktifkan`);
       setMemberToArchive(null);
       fetchMembers();
     } catch (e: unknown) {
@@ -293,34 +518,48 @@ export default function AdminMembersPage() {
   const handleDownloadImportTemplate = () => {
     const sampleRows = [
       {
-        NIS: '2401001',
-        Nama: 'Contoh Siswa PMR',
+        NIS: '24101',
+        NISN: '0081234567',
+        Nama: 'Contoh Siswa Pmr',
         'Jenis Kelamin': 'L',
         Kelas: 'XI TJKT 1',
-        Jurusan: 'TJKT',
+        Jurusan: 'Teknik Jaringan Komputer dan Telekomunikasi',
         Angkatan: '2026',
         Jabatan: 'Anggota',
         'Nomor WhatsApp': '6281234567890',
         Status: 'AKTIF',
       },
+      {
+        NIS: '22089',
+        NISN: '0069876543',
+        Nama: 'Contoh Alumni Pmr',
+        'Jenis Kelamin': 'P',
+        Kelas: 'ALUMNI',
+        Jurusan: 'Teknik Jaringan Komputer dan Telekomunikasi',
+        Angkatan: '2024',
+        Jabatan: 'Alumni',
+        'Nomor WhatsApp': '6289876543210',
+        Status: 'ALUMNI',
+      },
     ];
 
     const ws = XLSX.utils.json_to_sheet(sampleRows);
     ws['!cols'] = [
+      { wch: 16 },
       { wch: 14 },
       { wch: 26 },
       { wch: 15 },
       { wch: 14 },
-      { wch: 14 },
+      { wch: 44 },
       { wch: 11 },
-      { wch: 26 },
+      { wch: 22 },
       { wch: 18 },
       { wch: 12 },
     ];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Template Anggota');
     XLSX.writeFile(wb, 'Template_Import_Anggota_PMR.xlsx');
-    toast.success('Template Excel berhasil diunduh.');
+    toast.success('Template Excel berhasil diunduh (mendukung status AKTIF, NONAKTIF, & ALUMNI).');
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -354,16 +593,29 @@ export default function AdminMembersPage() {
     if (exporting) return;
     setExporting(true);
     try {
-      const firstPage = await api.getAdminMembers({
-        page: 1,
-        limit: 500,
-        search: search.trim(),
-        kelas: kelasFilter.trim(),
-        status: statusFilter,
-        angkatan: angkatanFilter.trim(),
-      });
+      const [firstPage, pengurusLookup] = await Promise.all([
+        api.getAdminMembers({
+          page: 1,
+          limit: 500,
+          search: search.trim(),
+          kelas: kelasFilter.trim(),
+          status: statusFilter,
+          angkatan: angkatanFilter.trim(),
+        }),
+        fetchPengurusMembersLookup(),
+      ]);
 
-      const list = [...((firstPage.data || []) as ExtendedAdminMember[])];
+      const { byId, byNis } = buildPengurusIndex(
+        pengurusLookup.length > 0 ? pengurusLookup : pengurusMembers
+      );
+
+      const list = ((firstPage.data || []) as ExtendedAdminMember[]).map((item) =>
+        mergeAdminWithPengurusRecord(
+          item,
+          byId.get(String(item.id)) || byNis.get(String(item.nis ?? '').trim()) || null
+        )
+      );
+
       const maxPages = Math.max(1, firstPage.totalPages || 1);
 
       for (let p = 2; p <= maxPages; p++) {
@@ -376,7 +628,16 @@ export default function AdminMembersPage() {
           angkatan: angkatanFilter.trim(),
         });
         if (nextRes.data?.length) {
-          list.push(...(nextRes.data as ExtendedAdminMember[]));
+          for (const item of nextRes.data as ExtendedAdminMember[]) {
+            list.push(
+              mergeAdminWithPengurusRecord(
+                item,
+                byId.get(String(item.id)) ||
+                  byNis.get(String(item.nis ?? '').trim()) ||
+                  null
+              )
+            );
+          }
         }
       }
 
@@ -385,43 +646,49 @@ export default function AdminMembersPage() {
         return;
       }
 
+      const fullJurusanMap = buildJurusanMap(list);
+
       const rows = list.map((m, idx) => {
-        const rawJurusan =
-          m.jurusan && m.jurusan.trim() !== '' && m.jurusan.trim() !== '-'
-            ? m.jurusan
-            : m.kelas;
-        const displayJurusan = extractJurusanFromKelas(rawJurusan) || '-';
+        const view = normalizeMemberForView(m, fullJurusanMap);
 
         return {
           No: idx + 1,
-          NIS: m.nis,
-          'Nama Lengkap': m.nama,
+          NIS: view.nis,
+          NISN: view.nisn,
+          'Nama Lengkap': view.nama,
           'Jenis Kelamin': m.jenis_kelamin || '-',
-          Kelas: m.kelas,
-          Jurusan: displayJurusan,
+          Kelas: view.kelas,
+          Jurusan: view.jurusan,
           Angkatan: m.angkatan || '-',
-          Jabatan: m.jabatan || 'Anggota',
+          Jabatan: view.jabatan,
           Role: (m.role || 'anggota').toUpperCase(),
           'Nomor WhatsApp': m.nomor_whatsapp || '-',
           'Sync Bot (LID)': m.lid ? 'Tertaut' : 'Belum Chat Bot',
-          'Status Anggota': m.status_anggota || 'NONAKTIF',
+          'Status Anggota': view.statusAnggota,
+          'Keterangan Presensi': view.isAlumni
+            ? 'Bebas Presensi (Alumni)'
+            : view.statusAnggota === 'AKTIF'
+              ? 'Wajib Presensi'
+              : 'Nonaktif',
         };
       });
 
       const ws = XLSX.utils.json_to_sheet(rows);
       ws['!cols'] = [
         { wch: 5 },
+        { wch: 16 },
         { wch: 14 },
         { wch: 28 },
         { wch: 14 },
         { wch: 14 },
-        { wch: 16 },
+        { wch: 44 },
         { wch: 11 },
-        { wch: 26 },
+        { wch: 22 },
         { wch: 12 },
         { wch: 18 },
         { wch: 16 },
         { wch: 15 },
+        { wch: 24 },
       ];
 
       const wb = XLSX.utils.book_new();
@@ -460,8 +727,12 @@ export default function AdminMembersPage() {
     }
     if (upper === 'ALUMNI') {
       return (
-        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200 dark:bg-sky-950/70 dark:text-sky-300 dark:border-sky-800/60">
-          ALUMNI
+        <span
+          title="Dikecualikan dari kewajiban presensi & auto-alpa"
+          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/70 dark:text-indigo-300 dark:border-indigo-800/60"
+        >
+          <GraduationCap size={11} />
+          <span>ALUMNI</span>
         </span>
       );
     }
@@ -492,9 +763,8 @@ export default function AdminMembersPage() {
     );
   };
 
-  const renderJabatanControl = (m: ExtendedAdminMember) => {
-    const currentVal = m.jabatan && m.jabatan.trim() ? m.jabatan.trim() : 'Anggota';
-    const isCustomOption = !(JABATAN_OPTIONS as readonly string[]).includes(currentVal);
+  const renderJabatanControl = (m: ExtendedAdminMember, displayNama: string) => {
+    const currentVal = resolveJabatan(m.jabatan);
     const isBusy = updatingJabatanId === m.id;
 
     if (!canManageJabatan) {
@@ -509,16 +779,13 @@ export default function AdminMembersPage() {
     return (
       <div className="inline-flex items-center gap-1.5">
         <select
-          aria-label={`Jabatan ${m.nama}`}
+          aria-label={`Jabatan ${displayNama}`}
           disabled={isBusy}
           value={currentVal}
           onChange={(e) => handleQuickChangeJabatan(m, e.target.value)}
-          className="max-w-[205px] px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-white dark:bg-slate-950 dark:hover:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] disabled:opacity-50 transition"
+          className="max-w-[195px] px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-white dark:bg-slate-950 dark:hover:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] disabled:opacity-50 transition"
         >
-          {isCustomOption && (
-            <option value={currentVal}>{currentVal}</option>
-          )}
-          {JABATAN_OPTIONS.map((jab) => (
+          {DAFTAR_JABATAN.map((jab) => (
             <option key={jab} value={jab}>
               {jab}
             </option>
@@ -549,7 +816,7 @@ export default function AdminMembersPage() {
           <div className="space-y-1.5">
             <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 border border-white/20 text-[10px] font-bold uppercase tracking-wider text-white/95">
               <Users className="h-3.5 w-3.5" />
-              <span>Manajemen Keanggotaan • PMR Wira</span>
+              <span>Manajemen Keanggotaan • SIGAP PMR Wira</span>
             </div>
             <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
               Data Anggota PMR
@@ -559,7 +826,7 @@ export default function AdminMembersPage() {
               <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-black/20 border border-white/15 font-mono font-extrabold text-white">
                 {total}
               </span>{' '}
-              anggota unit SMKN 1 Pringgabaya
+              anggota unit SMKN 1 Pringgabaya (status ALUMNI otomatis bebas presensi)
             </p>
           </div>
 
@@ -573,6 +840,20 @@ export default function AdminMembersPage() {
             >
               <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
               <span className="hidden sm:inline">Refresh</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={syncingPengurus || loading}
+              onClick={handleSyncWithPengurus}
+              title="Sinkronkan NISN & data anggota dari Portal Pengurus"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/12 hover:bg-white/22 active:scale-[0.98] border border-white/20 text-xs font-bold text-white disabled:opacity-50 transition"
+            >
+              <ArrowLeftRight
+                size={14}
+                className={syncingPengurus ? 'animate-pulse text-amber-300' : 'text-amber-300'}
+              />
+              <span>Sync Pengurus</span>
             </button>
 
             <button
@@ -650,7 +931,7 @@ export default function AdminMembersPage() {
                 setPage(1);
                 setSearch(e.target.value);
               }}
-              placeholder="Cari NIS, Nama, atau No. WA..."
+              placeholder="Cari NIS (min. 5 karakter), NISN, Nama, atau No. WA..."
               className="w-full pl-9 pr-8 py-2.5 rounded-xl bg-slate-50 focus:bg-white dark:bg-slate-950 dark:focus:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#D32F2F]/25 focus:border-[#D32F2F] dark:focus:border-red-500 transition"
             />
             {search && (
@@ -728,7 +1009,7 @@ export default function AdminMembersPage() {
 
       {/* DATA VIEW: MOBILE CARDS + DESKTOP TABLE */}
       <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden shadow-2xs">
-        {/* TAMPILAN MOBILE (< md) */}
+        {/* TAMPILAN MOBILE */}
         <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
           {loading ? (
             <div className="p-4 space-y-3 animate-pulse">
@@ -745,11 +1026,8 @@ export default function AdminMembersPage() {
             </div>
           ) : (
             members.map((m) => {
-              const rawJurusan =
-                m.jurusan && m.jurusan.trim() !== '' && m.jurusan.trim() !== '-'
-                  ? m.jurusan
-                  : m.kelas;
-              const displayJurusan = extractJurusanFromKelas(rawJurusan) || '-';
+              const view = normalizeMemberForView(m, jurusanList);
+              const isSettingAlumni = markingAlumniId === m.id;
 
               return (
                 <div key={m.id} className="p-4 space-y-2.5">
@@ -757,15 +1035,40 @@ export default function AdminMembersPage() {
                     <div className="min-w-0">
                       <div className="flex items-center flex-wrap gap-y-1">
                         <span className="font-extrabold text-sm text-slate-900 dark:text-white">
-                          {m.nama}
+                          {view.nama}
                         </span>
                         {renderRoleBadge(m.role)}
                       </div>
-                      <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
-                        NIS: {m.nis} • {m.kelas} ({displayJurusan})
+                      <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5 flex items-center flex-wrap gap-1.5">
+                        <span className="inline-flex items-center gap-0.5">
+                          NIS: {view.nis}
+                          {!view.nisValid && (
+                            <span
+                              title="NIS wajib minimal 5 karakter (maks. 20)"
+                              className="text-amber-600 dark:text-amber-400"
+                            >
+                              <AlertTriangle size={11} />
+                            </span>
+                          )}
+                        </span>
+                        <span>•</span>
+                        <span className="inline-flex items-center gap-0.5">
+                          NISN: {view.nisn}
+                          {!view.nisnValid && (
+                            <span
+                              title="NISN harus tepat 10 digit angka"
+                              className="text-amber-600 dark:text-amber-400"
+                            >
+                              <AlertTriangle size={11} />
+                            </span>
+                          )}
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                        <b>{view.kelas}</b> • {view.jurusan}
                       </p>
                     </div>
-                    <div className="shrink-0">{renderStatusBadge(m.status_anggota)}</div>
+                    <div className="shrink-0">{renderStatusBadge(view.statusAnggota)}</div>
                   </div>
 
                   {/* Pengaturan Jabatan (Mobile) */}
@@ -773,12 +1076,15 @@ export default function AdminMembersPage() {
                     <span className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
                       Jabatan:
                     </span>
-                    {renderJabatanControl(m)}
+                    {renderJabatanControl(m, view.nama)}
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                     <span>
-                      Angkatan <b className="text-slate-700 dark:text-slate-300">{m.angkatan || '-'}</b>
+                      Angkatan{' '}
+                      <b className="text-slate-700 dark:text-slate-300">
+                        {m.angkatan || '-'}
+                      </b>
                     </span>
 
                     <span
@@ -818,28 +1124,37 @@ export default function AdminMembersPage() {
                     <div className="inline-flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => {
-                          setEditingMember({
-                            ...m,
-                            jurusan: displayJurusan === '-' ? '' : displayJurusan,
-                            jabatan: m.jabatan || 'Anggota',
-                          });
-                          setModalOpen(true);
-                        }}
+                        onClick={() => handleOpenEditModal(m)}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-950/70 dark:text-amber-300 dark:hover:bg-amber-900/70 text-[11px] font-bold transition"
                       >
                         <Pencil size={12} />
                         <span>Edit</span>
                       </button>
-                      {m.status_anggota === 'AKTIF' && (
-                        <button
-                          type="button"
-                          onClick={() => setMemberToArchive(m)}
-                          aria-label="Nonaktifkan Anggota"
-                          className="p-1.5 rounded-lg bg-red-50 text-[#D32F2F] hover:bg-red-100 dark:bg-red-950/70 dark:text-red-300 dark:hover:bg-red-900/70 transition"
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                      {view.statusAnggota === 'AKTIF' && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isSettingAlumni}
+                            onClick={() => handleSetAlumniStatus(m)}
+                            title="Jadikan Alumni (Bebas Presensi)"
+                            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/70 dark:text-indigo-300 dark:hover:bg-indigo-900/70 text-[11px] font-bold disabled:opacity-50 transition"
+                          >
+                            {isSettingAlumni ? (
+                              <Loader2 size={12} className="animate-spin" />
+                            ) : (
+                              <GraduationCap size={13} />
+                            )}
+                            <span>Alumni</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMemberToArchive(m)}
+                            aria-label="Nonaktifkan Anggota"
+                            className="p-1.5 rounded-lg bg-red-50 text-[#D32F2F] hover:bg-red-100 dark:bg-red-950/70 dark:text-red-300 dark:hover:bg-red-900/70 transition"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
@@ -849,15 +1164,15 @@ export default function AdminMembersPage() {
           )}
         </div>
 
-        {/* TAMPILAN DESKTOP (>= md) */}
+        {/* TAMPILAN DESKTOP */}
         <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-slate-50/90 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                <th className="py-3.5 px-4 whitespace-nowrap">NIS</th>
+                <th className="py-3.5 px-4 whitespace-nowrap">NIS / NISN</th>
                 <th className="py-3.5 px-4">Nama</th>
                 <th className="py-3.5 px-4 whitespace-nowrap">Kelas</th>
-                <th className="py-3.5 px-4 whitespace-nowrap">Jurusan</th>
+                <th className="py-3.5 px-4">Jurusan</th>
                 <th className="py-3.5 px-4 whitespace-nowrap">Jabatan</th>
                 <th className="py-3.5 px-4 whitespace-nowrap">No. WA &amp; Sync</th>
                 <th className="py-3.5 px-4 whitespace-nowrap">Status</th>
@@ -868,8 +1183,9 @@ export default function AdminMembersPage() {
               {loading ? (
                 Array.from({ length: 6 }).map((_, idx) => (
                   <tr key={idx} className="animate-pulse">
-                    <td className="py-3.5 px-4">
+                    <td className="py-3.5 px-4 space-y-1.5">
                       <div className="h-4 w-20 rounded bg-slate-200/80 dark:bg-slate-800" />
+                      <div className="h-3 w-24 rounded bg-slate-100 dark:bg-slate-800/60" />
                     </td>
                     <td className="py-3.5 px-4 space-y-1.5">
                       <div className="h-4 w-40 rounded bg-slate-200/80 dark:bg-slate-800" />
@@ -879,7 +1195,7 @@ export default function AdminMembersPage() {
                       <div className="h-4 w-20 rounded bg-slate-200/80 dark:bg-slate-800" />
                     </td>
                     <td className="py-3.5 px-4">
-                      <div className="h-4 w-16 rounded bg-slate-200/80 dark:bg-slate-800" />
+                      <div className="h-4 w-44 rounded bg-slate-200/80 dark:bg-slate-800" />
                     </td>
                     <td className="py-3.5 px-4">
                       <div className="h-7 w-36 rounded-lg bg-slate-200/80 dark:bg-slate-800" />
@@ -907,37 +1223,55 @@ export default function AdminMembersPage() {
                 </tr>
               ) : (
                 members.map((m) => {
-                  const rawJurusan =
-                    m.jurusan && m.jurusan.trim() !== '' && m.jurusan.trim() !== '-'
-                      ? m.jurusan
-                      : m.kelas;
-                  const displayJurusan = extractJurusanFromKelas(rawJurusan) || '-';
+                  const view = normalizeMemberForView(m, jurusanList);
+                  const isSettingAlumni = markingAlumniId === m.id;
 
                   return (
                     <tr
                       key={m.id}
                       className="hover:bg-red-50/40 dark:hover:bg-slate-800/50 transition-colors"
                     >
-                      <td className="py-3 px-4 font-mono font-bold text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                        {m.nis}
+                      <td className="py-3 px-4 font-mono whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1 font-bold text-slate-700 dark:text-slate-200">
+                          <span>{view.nis}</span>
+                          {!view.nisValid && (
+                            <span
+                              title="NIS wajib minimal 5 karakter (maks. 20)"
+                              className="text-amber-500 dark:text-amber-400"
+                            >
+                              <AlertTriangle size={12} />
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 text-[10px] text-slate-400 dark:text-slate-400 mt-0.5">
+                          <span>NISN: {view.nisn}</span>
+                          {!view.nisnValid && (
+                            <span
+                              title="NISN tidak valid (harus tepat 10 digit angka)"
+                              className="text-amber-500 dark:text-amber-400"
+                            >
+                              <AlertTriangle size={11} />
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 px-4 font-bold text-slate-900 dark:text-white">
                         <div className="flex items-center flex-wrap">
-                          <span>{m.nama}</span>
+                          <span>{view.nama}</span>
                           {renderRoleBadge(m.role)}
                         </div>
                         <span className="block text-[10px] font-normal text-slate-400 dark:text-slate-400 mt-0.5">
                           Angkatan {m.angkatan || '-'}
                         </span>
                       </td>
-                      <td className="py-3 px-4 whitespace-nowrap text-slate-700 dark:text-slate-300">
-                        {m.kelas}
+                      <td className="py-3 px-4 whitespace-nowrap font-semibold text-slate-700 dark:text-slate-300">
+                        {view.kelas}
                       </td>
-                      <td className="py-3 px-4 font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                        {displayJurusan}
+                      <td className="py-3 px-4 font-medium text-slate-700 dark:text-slate-200 min-w-[210px]">
+                        {view.jurusan}
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
-                        {renderJabatanControl(m)}
+                        {renderJabatanControl(m, view.nama)}
                       </td>
                       <td className="py-3 px-4 font-mono whitespace-nowrap">
                         <div className="flex items-center gap-1.5 text-slate-800 dark:text-slate-200">
@@ -972,34 +1306,42 @@ export default function AdminMembersPage() {
                         </span>
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
-                        {renderStatusBadge(m.status_anggota)}
+                        {renderStatusBadge(view.statusAnggota)}
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => {
-                              setEditingMember({
-                                ...m,
-                                jurusan: displayJurusan === '-' ? '' : displayJurusan,
-                                jabatan: m.jabatan || 'Anggota',
-                              });
-                              setModalOpen(true);
-                            }}
+                            onClick={() => handleOpenEditModal(m)}
                             className="p-2 rounded-lg bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-950/70 dark:text-amber-300 dark:hover:bg-amber-900/70 transition"
                             title="Edit Anggota"
                           >
                             <Pencil size={14} />
                           </button>
-                          {m.status_anggota === 'AKTIF' && (
-                            <button
-                              type="button"
-                              onClick={() => setMemberToArchive(m)}
-                              className="p-2 rounded-lg bg-red-50 text-[#D32F2F] hover:bg-red-100 dark:bg-red-950/70 dark:text-red-300 dark:hover:bg-red-900/70 transition"
-                              title="Nonaktifkan Anggota"
-                            >
-                              <Trash2 size={14} />
-                            </button>
+                          {view.statusAnggota === 'AKTIF' && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isSettingAlumni}
+                                onClick={() => handleSetAlumniStatus(m)}
+                                className="p-2 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/70 dark:text-indigo-300 dark:hover:bg-indigo-900/70 disabled:opacity-50 transition"
+                                title="Jadikan Alumni (Bebas Presensi)"
+                              >
+                                {isSettingAlumni ? (
+                                  <Loader2 size={14} className="animate-spin" />
+                                ) : (
+                                  <GraduationCap size={14} />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setMemberToArchive(m)}
+                                className="p-2 rounded-lg bg-red-50 text-[#D32F2F] hover:bg-red-100 dark:bg-red-950/70 dark:text-red-300 dark:hover:bg-red-900/70 transition"
+                                title="Nonaktifkan Anggota"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </>
                           )}
                         </div>
                       </td>
@@ -1080,7 +1422,7 @@ export default function AdminMembersPage() {
         title="Nonaktifkan Anggota PMR?"
         detailBadge={
           memberToArchive
-            ? `${memberToArchive.nama} • NIS: ${memberToArchive.nis} (${memberToArchive.kelas})`
+            ? `${formatNamaKapital(memberToArchive.nama || '', true)} • NIS: ${memberToArchive.nis} (${memberToArchive.kelas})`
             : undefined
         }
         description="Status anggota ini akan diubah menjadi NONAKTIF dan tidak akan muncul dalam daftar absensi aktif berikutnya. Riwayat absensi lama tetap tersimpan aman."

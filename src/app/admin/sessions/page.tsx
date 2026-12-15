@@ -23,6 +23,7 @@ import {
   Square,
   CalendarClock,
   BellRing,
+  GraduationCap,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, AdminSession, ApiError } from '@/lib/api';
@@ -485,15 +486,21 @@ export default function AdminSessionsPage() {
 
         <div className="relative flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1.5">
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 border border-white/20 text-[10px] font-bold uppercase tracking-wider text-white/95">
-              <CalendarClock className="h-3.5 w-3.5" />
-              <span>Jadwal &amp; QR Code • PMR Wira</span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 border border-white/20 text-[10px] font-bold uppercase tracking-wider text-white/95">
+                <CalendarClock className="h-3.5 w-3.5" />
+                <span>Jadwal &amp; QR Code • PMR Wira</span>
+              </div>
+              <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/15 border border-white/20 text-[10px] font-bold text-white/95">
+                <GraduationCap className="h-3 w-3" />
+                <span>Alumni Bebas Presensi</span>
+              </div>
             </div>
             <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
               Sesi Absensi Kegiatan
             </h1>
             <p className="text-xs sm:text-sm text-white/85">
-              Kelola jadwal latihan/kegiatan, tampilkan QR Code, dan pantau kehadiran langsung ({stats.openCount} aktif dari {stats.total} sesi).
+              Kelola jadwal latihan/kegiatan, tampilkan QR Code, dan pantau kehadiran anggota aktif ({stats.openCount} aktif dari {stats.total} sesi).
             </p>
           </div>
 
@@ -856,7 +863,7 @@ export default function AdminSessionsPage() {
             ? `#${sessionToClose.id} • ${sessionToClose.nama_kegiatan}`
             : undefined
         }
-        description="Setelah sesi ditutup, token QR akan dinonaktifkan dan anggota tidak dapat melakukan scan absensi lagi pada kegiatan ini."
+        description="Setelah sesi ditutup, token QR akan dinonaktifkan, anggota aktif yang belum hadir tanpa izin akan tercatat ALPA (status ALUMNI dikecualikan), dan scan baru tidak diterima lagi."
         confirmText="Ya, Tutup Sesi"
         loading={closing}
         onConfirm={confirmCloseSession}
@@ -1049,6 +1056,13 @@ export default function AdminSessionsPage() {
                     Auto tutup &amp; peringatan 5m / 1m
                   </p>
                 </div>
+              </div>
+
+              <div className="p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/45 border border-indigo-200/80 dark:border-indigo-800/60 flex items-center gap-2 text-[11px] text-indigo-800 dark:text-indigo-200">
+                <GraduationCap size={14} className="shrink-0 text-indigo-600 dark:text-indigo-400" />
+                <span>
+                  Anggota dengan status <b>ALUMNI</b> otomatis dikecualikan dari wajib presensi &amp; auto-alpa saat sesi ditutup.
+                </span>
               </div>
 
               <div className="pt-2 flex justify-end gap-2">

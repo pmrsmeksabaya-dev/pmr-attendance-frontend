@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
@@ -12,11 +12,22 @@ import {
   QrCode,
   FileCheck2,
   History,
+  ShieldCheck,
 } from 'lucide-react';
 import { OrgLogos } from '@/components/OrgLogos';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import { getUser, getJwt } from '@/lib/auth';
 
-const NAV_ITEMS = [
+type NavItem = {
+  href: string;
+  label: string;
+  icon: typeof Home;
+  exact: boolean;
+  requiresActiveMember?: boolean;
+  adminOnly?: boolean;
+};
+
+const ALL_NAV_ITEMS: NavItem[] = [
   {
     href: '/absensi',
     label: 'Beranda',
@@ -28,12 +39,14 @@ const NAV_ITEMS = [
     label: 'Scan QR',
     icon: QrCode,
     exact: false,
+    requiresActiveMember: true,
   },
   {
     href: '/absensi/izin',
     label: 'Izin',
     icon: FileCheck2,
     exact: false,
+    requiresActiveMember: true,
   },
   {
     href: '/absensi/history',
@@ -41,7 +54,35 @@ const NAV_ITEMS = [
     icon: History,
     exact: false,
   },
-] as const;
+  {
+    href: '/admin',
+    label: 'Admin',
+    icon: ShieldCheck,
+    exact: false,
+    adminOnly: true,
+  },
+];
+
+function readJwtClaims(token?: string | null): {
+  status_anggota?: string;
+  role?: string;
+} {
+  if (!token) return {};
+  try {
+    const parts = token.split('.');
+    if (parts.length < 2) return {};
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const parsed = JSON.parse(atob(base64));
+    return {
+      status_anggota: parsed?.status_anggota
+        ? String(parsed.status_anggota).trim().toUpperCase()
+        : undefined,
+      role: parsed?.role ? String(parsed.role).trim().toLowerCase() : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
 
 export default function AbsensiLayout({
   children,
@@ -55,15 +96,59 @@ export default function AbsensiLayout({
   const showBackButton = !isAuthPage && !isDashboardRoot;
 
   const [isDeparting, setIsDeparting] = useState(false);
+  const [memberStatus, setMemberStatus] = useState<string>('AKTIF');
+  const [memberRole, setMemberRole] = useState<string>('anggota');
+
   const openTimerRef = useRef<number | null>(null);
   const resetTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    const syncSessionIdentity = () => {
+      const storedUser = getUser() as {
+        status_anggota?: string;
+        role?: string;
+      } | null;
+      const claims = readJwtClaims(getJwt());
+
+      const resolvedStatus = String(
+        storedUser?.status_anggota || claims.status_anggota || 'AKTIF'
+      )
+        .trim()
+        .toUpperCase();
+
+      const resolvedRole = String(
+        storedUser?.role || claims.role || 'anggota'
+      )
+        .trim()
+        .toLowerCase();
+
+      setMemberStatus(resolvedStatus);
+      setMemberRole(resolvedRole);
+    };
+
+    syncSessionIdentity();
+    window.addEventListener('storage', syncSessionIdentity);
     return () => {
+      window.removeEventListener('storage', syncSessionIdentity);
       if (openTimerRef.current) window.clearTimeout(openTimerRef.current);
       if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
     };
-  }, []);
+  }, [pathname]);
+
+  const navItems = useMemo(() => {
+    const isAlumniOrInactive = memberStatus !== 'AKTIF';
+    const isAdminOrOwner = memberRole === 'admin' || memberRole === 'owner';
+
+    return ALL_NAV_ITEMS.filter((item) => {
+      if (item.requiresActiveMember && isAlumniOrInactive) {
+        return false;
+      }
+      if (item.adminOnly && !(isAlumniOrInactive && isAdminOrOwner)) {
+        return false;
+      }
+      return true;
+    });
+  }, [memberStatus, memberRole]);
 
   const handleGoToMainWeb = (e: React.MouseEvent<HTMLAnchorElement>) => {
     e.preventDefault();
@@ -89,6 +174,13 @@ export default function AbsensiLayout({
     }
     return pathname.startsWith(href);
   };
+
+  const mobileGridColsClass =
+    navItems.length === 2
+      ? 'grid-cols-2'
+      : navItems.length === 3
+        ? 'grid-cols-3'
+        : 'grid-cols-4';
 
   return (
     <div
@@ -153,7 +245,7 @@ export default function AbsensiLayout({
               aria-label="Navigasi Utama"
               className="hidden md:flex items-center gap-1 bg-black/15 p-1 rounded-full border border-white/15"
             >
-              {NAV_ITEMS.map((item) => {
+              {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = isNavActive(item.href, item.exact);
                 return (
@@ -249,8 +341,8 @@ export default function AbsensiLayout({
           aria-label="Navigasi Cepat Mobile"
           className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] dark:shadow-[0_-4px_20px_rgba(0,0,0,0.35)] pb-[env(safe-area-inset-bottom)] print:hidden"
         >
-          <div className="max-w-md mx-auto grid grid-cols-4 gap-1 px-2 py-1.5">
-            {NAV_ITEMS.map((item) => {
+          <div className={`max-w-md mx-auto grid ${mobileGridColsClass} gap-1 px-2 py-1.5`}>
+            {navItems.map((item) => {
               const Icon = item.icon;
               const active = isNavActive(item.href, item.exact);
               return (

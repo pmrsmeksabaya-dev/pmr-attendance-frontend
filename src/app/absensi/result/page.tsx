@@ -23,13 +23,29 @@ import {
 import { toast } from 'sonner';
 import { formatWitaDate, formatWitaTime } from '@/lib/time-client';
 import { STATUS_COLORS, StatusKehadiran } from '@/lib/constants';
-import { isLoggedIn, getUser } from '@/lib/auth';
+import { isLoggedIn, getUser, getJwt } from '@/lib/auth';
 import { OrgLogos } from '@/components/OrgLogos';
 
 interface SessionMemberInfo {
   nama?: string;
   kelas?: string;
   jenis_kelamin?: string;
+  status_anggota?: string;
+  role?: string;
+}
+
+function readJwtStatus(token?: string | null): string | null {
+  if (!token) return null;
+  try {
+    const parts = token.split('.');
+    if (parts.length < 2) return null;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const json = JSON.parse(atob(base64));
+    const status = String(json?.status_anggota || '').trim().toUpperCase();
+    return status || null;
+  } catch {
+    return null;
+  }
 }
 
 function formatJenisKelamin(raw: string): string {
@@ -55,6 +71,7 @@ function ResultContent() {
   const router = useRouter();
   const [copied, setCopied] = useState(false);
   const [sessionUser, setSessionUser] = useState<SessionMemberInfo | null>(null);
+  const [isAlumniAccount, setIsAlumniAccount] = useState(false);
 
   const rawNama = params.get('nama') || '';
   const rawKelas = params.get('kelas') || '';
@@ -74,13 +91,25 @@ function ResultContent() {
     const current = getUser() as SessionMemberInfo | null;
     setSessionUser(current);
 
+    const effectiveStatus = String(
+      current?.status_anggota || readJwtStatus(getJwt()) || 'AKTIF'
+    )
+      .trim()
+      .toUpperCase();
+
+    if (effectiveStatus === 'ALUMNI') {
+      setIsAlumniAccount(true);
+      router.replace('/absensi');
+      return;
+    }
+
     // Jika halaman dibuka langsung tanpa parameter hasil scan, kembalikan ke beranda
     if (!rawNama && !kegiatan) {
       router.replace('/absensi');
     }
   }, [rawNama, kegiatan, router]);
 
-  if (!rawNama && !kegiatan) {
+  if (isAlumniAccount || (!rawNama && !kegiatan)) {
     return (
       <div className="flex items-center justify-center py-14">
         <Loader2 className="text-[#D32F2F] dark:text-red-400 animate-spin" size={32} />

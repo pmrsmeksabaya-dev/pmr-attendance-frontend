@@ -25,6 +25,7 @@ import {
   UserCheck,
   Timer,
   BellRing,
+  GraduationCap,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import * as XLSX from 'xlsx';
@@ -46,6 +47,7 @@ interface PresentRow {
     nama?: string;
     kelas?: string;
     jurusan?: string;
+    status_anggota?: string | null;
   } | null;
 }
 
@@ -55,6 +57,7 @@ interface AbsentMemberRow {
   nama?: string;
   kelas?: string;
   jurusan?: string;
+  status_anggota?: string | null;
   status_kehadiran?: string | null;
 }
 
@@ -70,6 +73,15 @@ type ExtendedAdminSession = AdminSession & {
 };
 
 type GradeFilter = 'ALL' | 'X' | 'XI' | 'XII';
+
+function isExemptAlumniMember(
+  statusAnggota?: string | null,
+  kelas?: string | null
+): boolean {
+  const statusUpper = String(statusAnggota || '').trim().toUpperCase();
+  const kelasUpper = String(kelas || '').trim().toUpperCase();
+  return statusUpper === 'ALUMNI' || kelasUpper === 'ALUMNI';
+}
 
 function getErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof ApiError) return err.message;
@@ -193,6 +205,7 @@ export default function AdminSessionDetailPage() {
   const [qrExpiresAt, setQrExpiresAt] = useState<string | null>(null);
   const [present, setPresent] = useState<PresentRow[]>([]);
   const [absent, setAbsent] = useState<AbsentMemberRow[]>([]);
+  const [excludedAlumniCount, setExcludedAlumniCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -252,7 +265,16 @@ export default function AdminSessionDetailPage() {
         const detailPayload = res as typeof res & {
           qr_expires_at?: string | null;
           expires_at?: string | null;
+          alumni_excluded_count?: number;
         };
+
+        const rawAbsent = (res.absent || []) as AbsentMemberRow[];
+        // Pastikan anggota berstatus ALUMNI dikecualikan dari daftar belum hadir & perhitungan alpa
+        const activeAbsentOnly = rawAbsent.filter(
+          (m) => !isExemptAlumniMember(m.status_anggota, m.kelas)
+        );
+        const filteredOutAlumni = rawAbsent.length - activeAbsentOnly.length;
+
         setSession(res.session as ExtendedAdminSession);
         setQrToken(res.qr_token);
         setQrExpiresAt(
@@ -262,7 +284,12 @@ export default function AdminSessionDetailPage() {
             null
         );
         setPresent((res.present || []) as PresentRow[]);
-        setAbsent((res.absent || []) as AbsentMemberRow[]);
+        setAbsent(activeAbsentOnly);
+        setExcludedAlumniCount(
+          typeof detailPayload.alumni_excluded_count === 'number'
+            ? detailPayload.alumni_excluded_count
+            : filteredOutAlumni
+        );
       } catch (e: unknown) {
         if (handleUnauthorized(e)) return;
         if (!silent) {
@@ -433,7 +460,7 @@ export default function AdminSessionDetailPage() {
   }, [absent, memberSearch, gradeFilter]);
 
   const stats = useMemo(() => {
-    const totalMembers = present.length + absent.length;
+    const totalActiveMembers = present.length + absent.length;
     const lateCount = present.filter(
       (r) => (r.status_kehadiran || '').toUpperCase() === 'TERLAMBAT'
     ).length;
@@ -441,10 +468,12 @@ export default function AdminSessionDetailPage() {
       (r) => (r.status_kehadiran || 'HADIR').toUpperCase() === 'HADIR'
     ).length;
     const rate =
-      totalMembers > 0 ? Math.round((present.length / totalMembers) * 100) : 0;
+      totalActiveMembers > 0
+        ? Math.round((present.length / totalActiveMembers) * 100)
+        : 0;
 
     return {
-      totalMembers,
+      totalMembers: totalActiveMembers,
       onTimeCount,
       lateCount,
       rate,
@@ -655,6 +684,15 @@ export default function AdminSessionDetailPage() {
                   <span>{session.lokasi}</span>
                 </span>
               )}
+              {excludedAlumniCount > 0 && (
+                <span
+                  title="Anggota berstatus ALUMNI dikecualikan dari wajib presensi & auto-alpa"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200/80 dark:border-indigo-800/60 text-[10px] font-bold text-indigo-700 dark:text-indigo-300"
+                >
+                  <GraduationCap size={11} />
+                  <span>{excludedAlumniCount} Alumni Bebas Presensi</span>
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -752,7 +790,7 @@ export default function AdminSessionDetailPage() {
                   : 'Perhatian! Sisa waktu sesi absensi tinggal 5 menit lagi.'}
               </p>
               <p className="opacity-90 mt-0.5">
-                Setelah waktu habis, sesi akan ditutup otomatis dan anggota yang belum hadir (tanpa izin disetujui) akan tercatat ALPA.
+                Setelah waktu habis, sesi akan ditutup otomatis dan anggota aktif yang belum hadir (tanpa izin disetujui) akan tercatat ALPA. Status ALUMNI otomatis dikecualikan.
               </p>
             </div>
           </div>
@@ -860,7 +898,7 @@ export default function AdminSessionDetailPage() {
               Tampilkan QR Code ini kepada Anggota
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-lg leading-relaxed">
-              Anggota dapat memindai QR langsung dari kamera HP atau menu{' '}
+              Anggota aktif dapat memindai QR langsung dari kamera HP atau menu{' '}
               <b className="text-slate-700 dark:text-slate-200">Scan QR</b> di portal PMR Attendance, maupun memasukkan kode
               token manual{' '}
               <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 font-mono font-bold text-[#D32F2F] dark:text-red-300">
@@ -1199,7 +1237,7 @@ export default function AdminSessionDetailPage() {
         open={closeModalOpen}
         title="Tutup Sesi Absensi Sekarang?"
         detailBadge={`#${session.id} • ${session.nama_kegiatan}`}
-        description="Setelah sesi ditutup, token QR akan dinonaktifkan dan anggota tidak dapat melakukan scan absensi lagi pada kegiatan ini."
+        description="Setelah sesi ditutup, token QR akan dinonaktifkan, anggota aktif yang belum hadir tanpa izin akan tercatat ALPA (status ALUMNI dikecualikan), dan tidak ada scan baru yang diterima."
         confirmText="Ya, Tutup Sesi"
         loading={closing}
         onConfirm={confirmCloseSession}

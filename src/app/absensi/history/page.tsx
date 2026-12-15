@@ -20,6 +20,8 @@ import {
   X,
   RefreshCw,
   RotateCcw,
+  GraduationCap,
+  ShieldCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import * as XLSX from 'xlsx';
@@ -27,6 +29,27 @@ import { api, HistoryResponse, ProfileResponse, ApiError } from '@/lib/api';
 import { isLoggedIn, clearSession, getUser, saveSession, getJwt } from '@/lib/auth';
 import { formatWitaDateTime } from '@/lib/time-client';
 import { STATUS_COLORS, StatusKehadiran } from '@/lib/constants';
+
+function readJwtClaims(token?: string | null): {
+  status_anggota?: string;
+  role?: string;
+} {
+  if (!token) return {};
+  try {
+    const parts = token.split('.');
+    if (parts.length < 2) return {};
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const json = JSON.parse(atob(base64));
+    return {
+      status_anggota: json?.status_anggota
+        ? String(json.status_anggota).trim().toUpperCase()
+        : undefined,
+      role: json?.role ? String(json.role).trim().toLowerCase() : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
 
 // Mapping class statis agar aman saat Tailwind production build + Dark Mode
 const SUMMARY_STYLES = [
@@ -90,10 +113,6 @@ const STATUS_LEFT_ACCENT: Record<string, string> = {
 
 const FILTER_TABS = ['SEMUA', 'HADIR', 'TERLAMBAT', 'IZIN', 'SAKIT', 'ALPA'] as const;
 
-/**
- * Mengambil format YYYY-MM dalam zona waktu WITA (Asia/Makassar)
- * agar pencocokan filter bulan akurat dan tidak tergeser selisih UTC.
- */
 function getWitaYearMonth(isoOrDate?: string | null): string {
   if (!isoOrDate) return '';
   if (/^\d{4}-\d{2}-\d{2}$/.test(isoOrDate.trim())) {
@@ -194,6 +213,12 @@ export default function HistoryPage() {
               ...(prof.kelas ? { kelas: prof.kelas } : {}),
               ...(prof.jenis_kelamin ? { jenis_kelamin: prof.jenis_kelamin } : {}),
               ...(prof.jabatan ? { jabatan: prof.jabatan } : {}),
+              ...((prof as { status_anggota?: string }).status_anggota
+                ? { status_anggota: (prof as { status_anggota?: string }).status_anggota }
+                : {}),
+              ...((prof as { role?: string }).role
+                ? { role: (prof as { role?: string }).role }
+                : {}),
             } as any);
           }
         }
@@ -213,6 +238,38 @@ export default function HistoryPage() {
 
     loadHistory();
   }, [router, loadHistory]);
+
+  const { memberStatus, memberRole, isAlumniExempt } = useMemo(() => {
+    const existingUser = getUser() as {
+      status_anggota?: string;
+      role?: string;
+    } | null;
+    const claims = readJwtClaims(getJwt());
+
+    const resolvedStatus = String(
+      (profile as { status_anggota?: string } | null)?.status_anggota ||
+        existingUser?.status_anggota ||
+        claims.status_anggota ||
+        'AKTIF'
+    )
+      .trim()
+      .toUpperCase();
+
+    const resolvedRole = String(
+      (profile as { role?: string } | null)?.role ||
+        existingUser?.role ||
+        claims.role ||
+        'anggota'
+    )
+      .trim()
+      .toLowerCase();
+
+    return {
+      memberStatus: resolvedStatus,
+      memberRole: resolvedRole,
+      isAlumniExempt: resolvedStatus === 'ALUMNI',
+    };
+  }, [profile]);
 
   const filteredData = useMemo(() => {
     if (!history) return [];
@@ -394,13 +451,15 @@ export default function HistoryPage() {
               Riwayat Absensi
             </h2>
             <p className="text-xs text-white/85">
-              {history?.data.length
-                ? `Total ${history.data.length} kegiatan PMR tercatat`
-                : 'Belum ada sesi latihan atau kegiatan yang tercatat'}
+              {isAlumniExempt
+                ? 'Akun berstatus Alumni • Dikecualikan dari kewajiban presensi aktif'
+                : history?.data.length
+                  ? `Total ${history.data.length} kegiatan PMR tercatat`
+                  : 'Belum ada sesi latihan atau kegiatan yang tercatat'}
             </p>
           </div>
 
-          {history && totalCount > 0 && (
+          {!isAlumniExempt && history && totalCount > 0 && (
             <div className="bg-black/20 backdrop-blur-md border border-white/15 rounded-2xl px-4 py-3 text-left sm:text-right shrink-0 min-w-[144px]">
               <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-200">
                 <TrendingUp size={12} />
@@ -426,20 +485,34 @@ export default function HistoryPage() {
 
         {/* Bar Tombol Aksi Cepat */}
         <div className="relative mt-4 pt-3.5 border-t border-white/15 flex flex-wrap items-center gap-2">
-          <Link
-            href="/absensi/scan"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-[#D32F2F] hover:bg-red-50 active:scale-[0.98] text-xs font-extrabold shadow-sm transition"
-          >
-            <QrCode size={14} />
-            <span>Scan QR</span>
-          </Link>
-          <Link
-            href="/absensi/izin"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/12 hover:bg-white/20 active:scale-[0.98] text-white text-xs font-bold border border-white/20 transition"
-          >
-            <FilePlus2 size={14} />
-            <span>Ajukan Izin</span>
-          </Link>
+          {!isAlumniExempt && memberStatus === 'AKTIF' ? (
+            <>
+              <Link
+                href="/absensi/scan"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-[#D32F2F] hover:bg-red-50 active:scale-[0.98] text-xs font-extrabold shadow-sm transition"
+              >
+                <QrCode size={14} />
+                <span>Scan QR</span>
+              </Link>
+              <Link
+                href="/absensi/izin"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/12 hover:bg-white/20 active:scale-[0.98] text-white text-xs font-bold border border-white/20 transition"
+              >
+                <FilePlus2 size={14} />
+                <span>Ajukan Izin</span>
+              </Link>
+            </>
+          ) : (
+            (memberRole === 'admin' || memberRole === 'owner') && (
+              <Link
+                href="/admin"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-[#D32F2F] hover:bg-red-50 active:scale-[0.98] text-xs font-extrabold shadow-sm transition"
+              >
+                <ShieldCheck size={14} />
+                <span>Buka Dashboard Admin</span>
+              </Link>
+            )
+          )}
 
           <div className="flex items-center gap-2 ml-auto">
             <button
@@ -467,6 +540,24 @@ export default function HistoryPage() {
           </div>
         </div>
       </div>
+
+      {/* Banner Informasi Pengecualian Alumni */}
+      {isAlumniExempt && (
+        <div className="rounded-3xl bg-white/95 dark:bg-slate-900 border border-indigo-200/80 dark:border-indigo-800/60 p-4 sm:p-5 flex items-start gap-3.5 shadow-2xs">
+          <div className="w-10 h-10 rounded-2xl bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200/70 dark:border-indigo-800/60 flex items-center justify-center shrink-0 text-indigo-600 dark:text-indigo-300">
+            <GraduationCap size={20} />
+          </div>
+          <div className="space-y-1 text-xs sm:text-sm">
+            <p className="font-extrabold text-slate-900 dark:text-white">
+              Status Keanggotaan: ALUMNI (Dikecualikan dari Absensi)
+            </p>
+            <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+              Akun Anda tidak diwajibkan melakukan pemindaian QR kehadiran maupun
+              pengajuan izin, serta tidak akan tercatat <strong>ALPA</strong> pada sesi baru.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Ringkasan Statistik (Klik kartu untuk filter cepat) */}
       {history && (
@@ -530,7 +621,7 @@ export default function HistoryPage() {
                 <span className="font-bold text-red-600 dark:text-red-400">
                   Alpa:
                 </span>{' '}
-                Tercatat otomatis ketika sesi kegiatan telah ditutup tanpa pemindaian QR maupun pengajuan Izin/Sakit yang disetujui pengurus.
+                Tercatat otomatis untuk anggota berstatus <strong>AKTIF</strong> ketika sesi kegiatan ditutup tanpa pemindaian QR maupun pengajuan Izin/Sakit yang disetujui pengurus (akun <strong>ALUMNI</strong> dikecualikan).
               </p>
             </div>
           )}
@@ -638,27 +729,31 @@ export default function HistoryPage() {
             <CalendarCheck2 className="text-[#D32F2F]" size={30} />
           </div>
           <h3 className="font-bold text-base text-slate-900 dark:text-white">
-            Belum Ada Riwayat
+            {isAlumniExempt ? 'Tidak Ada Riwayat Presensi' : 'Belum Ada Riwayat'}
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xs mx-auto leading-relaxed">
-            Catatan kehadiran latihan rutin maupun kegiatan PMR Anda akan muncul di sini.
+            {isAlumniExempt
+              ? 'Akun berstatus Alumni dikecualikan dari kewajiban absensi sehingga tidak memiliki catatan presensi baru.'
+              : 'Catatan kehadiran latihan rutin maupun kegiatan PMR Anda akan muncul di sini.'}
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-2.5 mt-5">
-            <Link
-              href="/absensi/scan"
-              className="inline-flex items-center gap-2 bg-gradient-to-r from-[#D32F2F] to-red-600 text-white text-xs font-semibold px-5 py-3 rounded-xl shadow-md shadow-red-600/20 hover:brightness-105 active:scale-[0.98] transition-all"
-            >
-              <QrCode size={15} />
-              <span>Scan QR Sekarang</span>
-            </Link>
-            <Link
-              href="/absensi/izin"
-              className="inline-flex items-center gap-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold px-4 py-3 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 transition-all"
-            >
-              <FilePlus2 size={15} />
-              <span>Ajukan Izin</span>
-            </Link>
-          </div>
+          {!isAlumniExempt && memberStatus === 'AKTIF' && (
+            <div className="flex flex-wrap items-center justify-center gap-2.5 mt-5">
+              <Link
+                href="/absensi/scan"
+                className="inline-flex items-center gap-2 bg-gradient-to-r from-[#D32F2F] to-red-600 text-white text-xs font-semibold px-5 py-3 rounded-xl shadow-md shadow-red-600/20 hover:brightness-105 active:scale-[0.98] transition-all"
+              >
+                <QrCode size={15} />
+                <span>Scan QR Sekarang</span>
+              </Link>
+              <Link
+                href="/absensi/izin"
+                className="inline-flex items-center gap-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold px-4 py-3 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 transition-all"
+              >
+                <FilePlus2 size={15} />
+                <span>Ajukan Izin</span>
+              </Link>
+            </div>
+          )}
         </div>
       )}
 
