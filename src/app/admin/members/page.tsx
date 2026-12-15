@@ -32,6 +32,7 @@ import { api, AdminMember, ApiError } from '@/lib/api';
 import { clearSession } from '@/lib/auth';
 import { MemberFormModal } from '@/components/admin/MemberFormModal';
 import { ConfirmModal } from '@/components/admin/ConfirmModal';
+import { ImportMembersModal } from '@/components/admin/ImportMembersModal';
 import {
   DAFTAR_JABATAN,
   JurusanEntry,
@@ -78,6 +79,17 @@ function readStorageItem(key: string): string | null {
   }
 }
 
+function getAuthToken(): string {
+  if (typeof window === 'undefined') return '';
+  return (
+    readStorageItem('pmr_jwt') ||
+    readStorageItem('token') ||
+    readStorageItem('pmr_token') ||
+    readStorageItem('access_token') ||
+    ''
+  );
+}
+
 function getCurrentUserRole(): string {
   if (typeof window === 'undefined') return '';
   try {
@@ -89,10 +101,7 @@ function getCurrentUserRole(): string {
         if (typeof r === 'string' && r) return r.toLowerCase();
       }
     }
-    const token =
-      readStorageItem('token') ||
-      readStorageItem('pmr_token') ||
-      readStorageItem('access_token');
+    const token = getAuthToken();
     if (token && token.split('.').length === 3) {
       const payload = JSON.parse(atob(token.split('.')[1]));
       if (typeof payload?.role === 'string') return payload.role.toLowerCase();
@@ -101,16 +110,6 @@ function getCurrentUserRole(): string {
     // Abaikan error parsing sesi
   }
   return '';
-}
-
-function getAuthToken(): string {
-  if (typeof window === 'undefined') return '';
-  return (
-    readStorageItem('token') ||
-    readStorageItem('pmr_token') ||
-    readStorageItem('access_token') ||
-    ''
-  );
 }
 
 function getApiBaseUrl(): string {
@@ -220,9 +219,9 @@ export default function AdminMembersPage() {
   const router = useRouter();
   const [members, setMembers] = useState<ExtendedAdminMember[]>([]);
   const [pengurusMembers, setPengurusMembers] = useState<PengurusMemberSyncSource[]>([]);
+  const pengurusMembersRef = useRef<PengurusMemberSyncSource[]>([]);
   const [loading, setLoading] = useState(true);
   const [syncingPengurus, setSyncingPengurus] = useState(false);
-  const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [updatingJabatanId, setUpdatingJabatanId] = useState<number | null>(null);
   const [markingAlumniId, setMarkingAlumniId] = useState<number | null>(null);
@@ -240,10 +239,13 @@ export default function AdminMembersPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<ExtendedAdminMember | null>(null);
 
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [allMembersForImport, setAllMembersForImport] = useState<ExtendedAdminMember[]>([]);
+  const [loadingImportPool, setLoadingImportPool] = useState(false);
+
   const [memberToArchive, setMemberToArchive] = useState<AdminMember | null>(null);
   const [archiving, setArchiving] = useState(false);
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const fetchSeqRef = useRef(0);
 
   useEffect(() => {
@@ -291,11 +293,12 @@ export default function AdminMembersPage() {
       if (seq !== fetchSeqRef.current) return;
 
       if (pengurusList.length > 0) {
+        pengurusMembersRef.current = pengurusList;
         setPengurusMembers(pengurusList);
       }
 
       const activePengurusList =
-        pengurusList.length > 0 ? pengurusList : pengurusMembers;
+        pengurusList.length > 0 ? pengurusList : pengurusMembersRef.current;
       const { byId, byNis } = buildPengurusIndex(activePengurusList);
 
       const fetchedList = ((res.data || []) as ExtendedAdminMember[]).map((item) => {
@@ -334,7 +337,6 @@ export default function AdminMembersPage() {
     kelasFilter,
     statusFilter,
     angkatanFilter,
-    pengurusMembers,
     handleUnauthorized,
   ]);
 
@@ -342,6 +344,54 @@ export default function AdminMembersPage() {
     const timer = window.setTimeout(fetchMembers, 250);
     return () => window.clearTimeout(timer);
   }, [fetchMembers]);
+
+  // Buka Modal Import & muat seluruh daftar anggota agar deteksi duplikat 100% akurat lintas halaman
+  const handleOpenImportModal = async () => {
+    setImportModalOpen(true);
+    setLoadingImportPool(true);
+    try {
+      const [firstPage, pengurusLookup] = await Promise.all([
+        api.getAdminMembers({ page: 1, limit: 500 }),
+        fetchPengurusMembersLookup(),
+      ]);
+
+      const { byId, byNis } = buildPengurusIndex(
+        pengurusLookup.length > 0 ? pengurusLookup : pengurusMembersRef.current
+      );
+
+      const pool = ((firstPage.data || []) as ExtendedAdminMember[]).map((item) =>
+        mergeAdminWithPengurusRecord(
+          item,
+          byId.get(String(item.id)) || byNis.get(String(item.nis ?? '').trim()) || null
+        )
+      );
+
+      const maxPages = Math.max(1, firstPage.totalPages || 1);
+      for (let p = 2; p <= maxPages; p++) {
+        const nextRes = await api.getAdminMembers({ page: p, limit: 500 });
+        if (nextRes.data?.length) {
+          for (const item of nextRes.data as ExtendedAdminMember[]) {
+            pool.push(
+              mergeAdminWithPengurusRecord(
+                item,
+                byId.get(String(item.id)) ||
+                  byNis.get(String(item.nis ?? '').trim()) ||
+                  null
+              )
+            );
+          }
+        }
+      }
+
+      setAllMembersForImport(pool);
+    } catch (err: unknown) {
+      if (!handleUnauthorized(err)) {
+        setAllMembersForImport(members);
+      }
+    } finally {
+      setLoadingImportPool(false);
+    }
+  };
 
   // Sinkronisasi langsung antara Member Admin & Data Anggota Portal Pengurus
   const handleSyncWithPengurus = async () => {
@@ -360,6 +410,7 @@ export default function AdminMembersPage() {
       }).catch(() => null);
 
       const latestPengurus = await fetchPengurusMembersLookup();
+      pengurusMembersRef.current = latestPengurus;
       setPengurusMembers(latestPengurus);
       await fetchMembers();
 
@@ -562,33 +613,6 @@ export default function AdminMembersPage() {
     toast.success('Template Excel berhasil diunduh (mendukung status AKTIF, NONAKTIF, & ALUMNI).');
   };
 
-  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setImporting(true);
-    try {
-      const res = await api.importAdminMembers(file);
-      const insertedCount = res.inserted ?? res.imported ?? res.success ?? 0;
-      const failedCount = res.failed ?? 0;
-      toast.success(
-        `Import selesai: ${insertedCount} berhasil, ${failedCount} gagal`
-      );
-      if (page !== 1) {
-        setPage(1);
-      } else {
-        fetchMembers();
-      }
-    } catch (err: unknown) {
-      if (!handleUnauthorized(err)) {
-        toast.error(getErrorMessage(err, 'Gagal mengimpor file CSV/Excel'));
-      }
-    } finally {
-      setImporting(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-    }
-  };
-
   const handleExportExcel = async () => {
     if (exporting) return;
     setExporting(true);
@@ -606,7 +630,7 @@ export default function AdminMembersPage() {
       ]);
 
       const { byId, byNis } = buildPengurusIndex(
-        pengurusLookup.length > 0 ? pengurusLookup : pengurusMembers
+        pengurusLookup.length > 0 ? pengurusLookup : pengurusMembersRef.current
       );
 
       const list = ((firstPage.data || []) as ExtendedAdminMember[]).map((item) =>
@@ -880,20 +904,13 @@ export default function AdminMembersPage() {
               <span className="hidden md:inline">Template</span>
             </button>
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".csv,.xlsx,.xls"
-              onChange={handleImportFile}
-              className="hidden"
-            />
             <button
               type="button"
-              disabled={importing}
-              onClick={() => fileInputRef.current?.click()}
+              disabled={loadingImportPool}
+              onClick={handleOpenImportModal}
               className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/12 hover:bg-white/22 active:scale-[0.98] border border-white/20 text-xs font-bold text-white disabled:opacity-50 transition"
             >
-              {importing ? (
+              {loadingImportPool ? (
                 <Loader2 size={14} className="animate-spin" />
               ) : (
                 <Upload size={14} />
@@ -1414,6 +1431,19 @@ export default function AdminMembersPage() {
         member={editingMember}
         onClose={() => setModalOpen(false)}
         onSuccess={fetchMembers}
+      />
+
+      {/* Modal Import Anggota (Smart Merge Anti-Duplikat) */}
+      <ImportMembersModal
+        open={importModalOpen}
+        existingMembers={allMembersForImport.length > 0 ? allMembersForImport : members}
+        jurusanList={jurusanList}
+        onClose={() => setImportModalOpen(false)}
+        onSuccess={() => {
+          if (page !== 1) setPage(1);
+          else fetchMembers();
+        }}
+        onUnauthorized={handleUnauthorized}
       />
 
       {/* Modal Konfirmasi Nonaktifkan Anggota */}
