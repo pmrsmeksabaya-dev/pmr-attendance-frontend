@@ -124,7 +124,8 @@ const SURAT_TEMPLATE_SPECS: SuratTemplateSpec[] = [
     id: 'sp-1',
     group: 'Sanksi & Pembinaan',
     title: 'Surat Peringatan I (SP I)',
-    description: 'Teguran tertulis pertama atas ketidakhadiran latihan tanpa keterangan.',
+    description:
+      'Teguran tertulis pertama atas ketidakhadiran latihan tanpa keterangan.',
     kategori_surat: 'Surat Peringatan (SP)',
     lampiranDefault: '-',
     perihalDefault: 'Surat Peringatan I (SP I) Ketidakhadiran Latihan Rutin',
@@ -144,37 +145,44 @@ const SURAT_TEMPLATE_SPECS: SuratTemplateSpec[] = [
     id: 'sp-3',
     group: 'Sanksi & Pembinaan',
     title: 'Surat Peringatan III / Panggilan Orang Tua',
-    description: 'Peringatan terakhir sebelum pencabutan status keanggotaan aktif.',
+    description:
+      'Peringatan terakhir sebelum pencabutan status keanggotaan aktif.',
     kategori_surat: 'Surat Peringatan (SP)',
     lampiranDefault: '-',
-    perihalDefault: 'Surat Peringatan III (SP III) & Pemberitahuan Orang Tua/Wali',
+    perihalDefault:
+      'Surat Peringatan III (SP III) & Pemberitahuan Orang Tua/Wali',
     tujuanDefault: 'Bapak/Ibu Orang Tua/Wali dari [Nama Anggota]',
   },
   {
     id: 'dispen-kegiatan',
     group: 'Dispensasi & Perizinan',
     title: 'Surat Permohonan Dispensasi Siswa',
-    description: 'Izin meninggalkan KBM untuk tugas posko kesehatan, lomba, atau kegiatan PMI.',
+    description:
+      'Izin meninggalkan KBM untuk tugas posko kesehatan, lomba, atau kegiatan PMI.',
     kategori_surat: 'Dispensasi Kegiatan',
     lampiranDefault: '1 lembar',
     perihalDefault: 'Permohonan Dispensasi Mengikuti Kegiatan PMR Wira',
-    tujuanDefault: 'Yth. Bapak/Ibu Wakil Kepala Sekolah Bidang Kesiswaan / Guru Mapel',
+    tujuanDefault:
+      'Yth. Bapak/Ibu Wakil Kepala Sekolah Bidang Kesiswaan / Guru Mapel',
   },
   {
     id: 'undangan-rapat',
     group: 'Undangan & Pemberitahuan',
     title: 'Surat Undangan Rapat / Kegiatan',
-    description: 'Undangan resmi untuk Pembina, Pengurus, Alumni, atau Unit PMR tamu.',
+    description:
+      'Undangan resmi untuk Pembina, Pengurus, Alumni, atau Unit PMR tamu.',
     kategori_surat: 'Undangan',
     lampiranDefault: '-',
-    perihalDefault: 'Undangan Rapat Koordinasi & Evaluasi Program Kerja PMR Wira',
+    perihalDefault:
+      'Undangan Rapat Koordinasi & Evaluasi Program Kerja PMR Wira',
     tujuanDefault: 'Yth. [Pembina / Pengurus / Tamu Undangan]',
   },
   {
     id: 'pemberitahuan-ortu',
     group: 'Undangan & Pemberitahuan',
     title: 'Surat Pemberitahuan & Izin Orang Tua',
-    description: 'Pemberitahuan kegiatan pelantikan, diklatsar, atau bakti sosial beserta lembar izin wali.',
+    description:
+      'Pemberitahuan kegiatan pelantikan, diklatsar, atau bakti sosial beserta lembar izin wali.',
     kategori_surat: 'Pemberitahuan',
     lampiranDefault: '1 lembar',
     perihalDefault: 'Pemberitahuan Kegiatan & Permohonan Izin Orang Tua/Wali',
@@ -184,7 +192,8 @@ const SURAT_TEMPLATE_SPECS: SuratTemplateSpec[] = [
     id: 'surat-tugas',
     group: 'Tugas & Logistik',
     title: 'Surat Tugas Tim Kesehatan / Delegasi',
-    description: 'Penugasan anggota PMR untuk piket upacara, event sekolah, atau delegasi lomba.',
+    description:
+      'Penugasan anggota PMR untuk piket upacara, event sekolah, atau delegasi lomba.',
     kategori_surat: 'Surat Tugas',
     lampiranDefault: '-',
     perihalDefault: 'Surat Tugas Tim Pertolongan Pertama (PP) PMR Wira',
@@ -194,10 +203,12 @@ const SURAT_TEMPLATE_SPECS: SuratTemplateSpec[] = [
     id: 'permohonan-alat',
     group: 'Tugas & Logistik',
     title: 'Surat Permohonan Alat / Obat P3K',
-    description: 'Permohonan peminjaman perlengkapan atau pengadaan stok obat ruang UKS.',
+    description:
+      'Permohonan peminjaman perlengkapan atau pengadaan stok obat ruang UKS.',
     kategori_surat: 'Permohonan Alat / Bantuan',
     lampiranDefault: '1 lembar',
-    perihalDefault: 'Permohonan Peminjaman Perlengkapan / Pengadaan Obat P3K UKS',
+    perihalDefault:
+      'Permohonan Peminjaman Perlengkapan / Pengadaan Obat P3K UKS',
     tujuanDefault: 'Yth. Wakil Kepala Sekolah Bidang Sarana & Prasarana',
   },
 ];
@@ -211,6 +222,10 @@ const TEMPLATE_GROUPS = [
 ] as const;
 
 const MAX_SURAT_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+// MIME type eksplisit agar HP Android membuka System Document Picker (bukan langsung terlempar ke Galeri)
+const SAFE_MOBILE_SURAT_ACCEPT =
+  'application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,image/jpeg,image/png,image/webp';
 
 function getTodayWitaDate(): string {
   try {
@@ -304,6 +319,117 @@ function stripMarkupToLines(raw: string): string {
     .replace(/&gt;/gi, '>');
 }
 
+// Perkecil gambar beresolusi tinggi dari kamera HP agar browser/WebView tidak crash OOM saat OCR & upload
+async function downscaleImageForMobile(
+  file: File,
+  maxDim = 1400,
+  quality = 0.8
+): Promise<File> {
+  if (!file.type.startsWith('image/')) return file;
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(file);
+
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      let { width, height } = img;
+      if (width <= maxDim && height <= maxDim && file.size <= 900 * 1024) {
+        resolve(file);
+        return;
+      }
+
+      if (width > maxDim || height > maxDim) {
+        if (width >= height) {
+          height = Math.round((height * maxDim) / width);
+          width = maxDim;
+        } else {
+          width = Math.round((width * maxDim) / height);
+          height = maxDim;
+        }
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(file);
+        return;
+      }
+
+      ctx.drawImage(img, 0, 0, width, height);
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) {
+            resolve(file);
+            return;
+          }
+          const cleanName = file.name.replace(/\.[^.]+$/, '') + '.jpg';
+          resolve(new File([blob], cleanName, { type: 'image/jpeg' }));
+        },
+        'image/jpeg',
+        quality
+      );
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(file);
+    };
+
+    img.src = objectUrl;
+  });
+}
+
+// Ekstrak word/document.xml dari file .docx (ZIP) menggunakan DecompressionStream bawaan browser
+async function extractDocxXmlText(buffer: ArrayBuffer): Promise<string> {
+  const view = new DataView(buffer);
+  const bytes = new Uint8Array(buffer);
+  let offset = 0;
+
+  while (offset + 30 < bytes.length) {
+    const signature = view.getUint32(offset, true);
+    if (signature !== 0x04034b50) break; // Local file header signature
+
+    const compressionMethod = view.getUint16(offset + 8, true);
+    const compressedSize = view.getUint32(offset + 18, true);
+    const fileNameLen = view.getUint16(offset + 26, true);
+    const extraFieldLen = view.getUint16(offset + 28, true);
+
+    const nameStart = offset + 30;
+    const nameEnd = nameStart + fileNameLen;
+    const entryName = new TextDecoder('utf-8').decode(
+      bytes.slice(nameStart, nameEnd)
+    );
+    const dataStart = nameEnd + extraFieldLen;
+    const dataEnd = dataStart + compressedSize;
+
+    if (entryName === 'word/document.xml' && dataEnd <= bytes.length) {
+      const compressedSlice = bytes.slice(dataStart, dataEnd);
+      if (compressionMethod === 0) {
+        return new TextDecoder('utf-8').decode(compressedSlice);
+      }
+      if (
+        compressionMethod === 8 &&
+        typeof DecompressionStream !== 'undefined'
+      ) {
+        const ds = new DecompressionStream('deflate-raw');
+        const writer = ds.writable.getWriter();
+        writer.write(compressedSlice);
+        writer.close();
+        const decompressedBuf = await new Response(ds.readable).arrayBuffer();
+        return new TextDecoder('utf-8').decode(decompressedBuf);
+      }
+    }
+
+    if (compressedSize === 0) break;
+    offset = dataEnd;
+  }
+
+  return '';
+}
+
 async function scanDocumentHeader(file: File): Promise<ExtractedHeaderFields> {
   const lowerName = file.name.toLowerCase();
   const isImage =
@@ -311,12 +437,14 @@ async function scanDocumentHeader(file: File): Promise<ExtractedHeaderFields> {
     /\.(png|jpe?g|webp|bmp)$/.test(lowerName);
 
   if (isImage) {
+    // Perkecil dimensi gambar dulu agar hemat memori HP & tidak crash
+    const lightImage = await downscaleImageForMobile(file, 1280, 0.8);
     const tesseractModule: any = await import('tesseract.js');
     const createWorker =
       tesseractModule.createWorker || tesseractModule.default?.createWorker;
-    const worker = await createWorker('ind+eng');
+    const worker = await createWorker('ind');
     try {
-      const { data } = await worker.recognize(file);
+      const { data } = await worker.recognize(lightImage);
       return parseHeaderFromText(data?.text || '');
     } finally {
       await worker.terminate();
@@ -326,14 +454,28 @@ async function scanDocumentHeader(file: File): Promise<ExtractedHeaderFields> {
   if (lowerName.endsWith('.docx')) {
     try {
       const buffer = await file.arrayBuffer();
-      const decoded = new TextDecoder('latin1').decode(buffer);
-      const xmlMatches = decoded.match(/<w:t[^>]*>[\s\S]*?<\/w:t>/g);
-      if (xmlMatches && xmlMatches.length > 0) {
-        return parseHeaderFromText(stripMarkupToLines(decoded));
+      const xmlText = await extractDocxXmlText(buffer);
+      if (xmlText) {
+        return parseHeaderFromText(stripMarkupToLines(xmlText));
       }
     } catch {
       // Lanjut fallback pembacaan teks standar
     }
+  }
+
+  if (
+    lowerName.endsWith('.pdf') ||
+    file.type === 'application/pdf' ||
+    lowerName.endsWith('.doc')
+  ) {
+    // Ekstrak teks ASCII/UTF-8 yang terbaca pada header PDF/DOC
+    const buffer = await file.arrayBuffer();
+    const decoded = new TextDecoder('latin1').decode(buffer);
+    const parensMatches = decoded.match(/\(([^()]{2,120})\)/g);
+    const joined = parensMatches
+      ? parensMatches.map((m) => m.slice(1, -1)).join('\n')
+      : decoded;
+    return parseHeaderFromText(stripMarkupToLines(joined));
   }
 
   const textContent = await file.text();
@@ -388,6 +530,7 @@ export default function PengurusSuratPage() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [scannedHeader, setScannedHeader] =
     useState<ExtractedHeaderFields | null>(null);
+  const [bypassHeaderCheck, setBypassHeaderCheck] = useState(false);
 
   // Modal Edit
   const [editingItem, setEditingItem] = useState<SuratItem | null>(null);
@@ -404,7 +547,6 @@ export default function PengurusSuratPage() {
       }
       setMasterTemplates(map);
     } catch {
-      // Fallback jika tabel/endpoint belum dimigrasi: cek cache sesi lokal
       if (typeof window !== 'undefined') {
         try {
           const cached = localStorage.getItem('pmr_surat_master_templates');
@@ -497,10 +639,10 @@ export default function PengurusSuratPage() {
     spec: SuratTemplateSpec,
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const rawFile = e.target.files?.[0];
+    if (!rawFile) return;
 
-    if (file.size > MAX_SURAT_FILE_BYTES) {
+    if (rawFile.size > MAX_SURAT_FILE_BYTES) {
       toast.error('Ukuran file template maksimal 10 MB.');
       e.target.value = '';
       return;
@@ -510,6 +652,7 @@ export default function PengurusSuratPage() {
     setMissingTemplateWarning(null);
 
     try {
+      const file = await downscaleImageForMobile(rawFile);
       const formData = new FormData();
       formData.append('template_id', spec.id);
       formData.append('title', spec.title);
@@ -535,13 +678,15 @@ export default function PengurusSuratPage() {
           savedRecord = { ...savedRecord, ...res.data };
         }
       } catch {
-        // Fallback object URL sementara untuk sesi aktif
         savedRecord.file_url = URL.createObjectURL(file);
       }
 
       setMasterTemplates((prev) => {
         const next = { ...prev, [spec.id]: savedRecord };
-        if (typeof window !== 'undefined' && !savedRecord.file_url?.startsWith('blob:')) {
+        if (
+          typeof window !== 'undefined' &&
+          !savedRecord.file_url?.startsWith('blob:')
+        ) {
           try {
             localStorage.setItem(
               'pmr_surat_master_templates',
@@ -567,9 +712,7 @@ export default function PengurusSuratPage() {
 
   const handleDeleteMasterTemplate = async (spec: SuratTemplateSpec) => {
     if (
-      !window.confirm(
-        `Hapus file master template untuk "${spec.title}"?`
-      )
+      !window.confirm(`Hapus file master template untuk "${spec.title}"?`)
     ) {
       return;
     }
@@ -604,7 +747,6 @@ export default function PengurusSuratPage() {
   const handleDownloadMasterTemplate = (spec: SuratTemplateSpec) => {
     const uploaded = masterTemplates[spec.id];
 
-    // Validasi wajib upload dulu sebelum download
     if (!uploaded) {
       const msg = `Template "${spec.title}" belum diupload! Silakan upload file master suratnya terlebih dahulu sebelum mengunduh.`;
       setMissingTemplateWarning(msg);
@@ -711,6 +853,14 @@ export default function PengurusSuratPage() {
         detected: null,
       };
     }
+    if (bypassHeaderCheck) {
+      return {
+        isValid: true,
+        canAutoFill: false,
+        mismatches: [],
+        detected: scannedHeader,
+      };
+    }
     if (!scannedHeader) {
       return {
         isValid: false,
@@ -765,6 +915,7 @@ export default function PengurusSuratPage() {
   }, [
     selectedFile,
     scanningFile,
+    bypassHeaderCheck,
     scannedHeader,
     form.nomor_surat,
     form.lampiran,
@@ -774,6 +925,7 @@ export default function PengurusSuratPage() {
   const clearSelectedFile = () => {
     setSelectedFile(null);
     setScannedHeader(null);
+    setBypassHeaderCheck(false);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
@@ -791,28 +943,35 @@ export default function PengurusSuratPage() {
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0] || null;
+    const rawFile = e.target.files?.[0] || null;
     setSelectedFile(null);
     setScannedHeader(null);
+    setBypassHeaderCheck(false);
 
-    if (!file) return;
+    if (!rawFile) return;
 
-    if (file.size > MAX_SURAT_FILE_BYTES) {
+    if (rawFile.size > MAX_SURAT_FILE_BYTES) {
       toast.error('Ukuran file surat maksimal 10 MB.');
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
 
-    setSelectedFile(file);
+    // Kompres foto besar dari HP terlebih dahulu agar upload & pindai ringan
+    const readyFile = await downscaleImageForMobile(rawFile);
+    setSelectedFile(readyFile);
     setScanningFile(true);
+
     try {
-      const extracted = await scanDocumentHeader(file);
+      const extracted = await scanDocumentHeader(readyFile);
       setScannedHeader(extracted);
       toast.success(
         'Pemindaian bagian atas surat (Nomor, Lampiran, Perihal) selesai.'
       );
     } catch (err: any) {
-      toast.error(err?.message || 'Gagal memindai isi file surat.');
+      toast.error(
+        err?.message ||
+          'Pemindaian otomatis dilewati. Anda tetap dapat melanjutkan verifikasi manual.'
+      );
       setScannedHeader({
         nomor: undefined,
         lampiran: undefined,
@@ -1259,29 +1418,34 @@ export default function PengurusSuratPage() {
           </div>
         </div>
 
-        {/* Upload File Surat (Wajib) */}
+        {/* Upload File Surat (Wajib) — Tombol Eksplisit Anti-Crash HP */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
           <div>
             <label className="font-bold block mb-1">
-              Upload File Surat (Wajib — Gambar Scan / Dokumen maks. 10 MB)
+              Upload File Surat (Wajib — PDF / DOCX / Gambar maks. 10 MB)
             </label>
+            <input
+              ref={fileInputRef}
+              type="file"
+              disabled={submitting}
+              accept={SAFE_MOBILE_SURAT_ACCEPT}
+              onChange={handleFileChange}
+              className="hidden"
+            />
             <div className="flex items-center gap-2">
-              <label className="flex-1 min-w-0 flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-dashed border-slate-300 dark:border-red-800 bg-slate-50 dark:bg-red-950/40 cursor-pointer hover:border-[#D32F2F] transition">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => fileInputRef.current?.click()}
+                className="flex-1 min-w-0 flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-dashed border-slate-300 dark:border-red-800 bg-slate-50 dark:bg-red-950/40 hover:border-[#D32F2F] transition text-left"
+              >
                 <span className="truncate font-medium text-slate-600 dark:text-red-100">
                   {selectedFile
                     ? `${selectedFile.name} (${Math.round(selectedFile.size / 1024)} KB)`
-                    : 'Pilih file surat untuk dipindai & diunggah...'}
+                    : 'Pilih dokumen / scan surat (PDF, DOCX, JPG)...'}
                 </span>
                 <Upload size={15} className="text-[#D32F2F] shrink-0" />
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  disabled={submitting}
-                  accept="image/*,.doc,.docx,.txt,.html"
-                  onChange={handleFileChange}
-                  className="hidden"
-                />
-              </label>
+              </button>
 
               {selectedFile && !submitting && (
                 <button
@@ -1335,14 +1499,17 @@ export default function PengurusSuratPage() {
                 <div className="flex items-center gap-1.5 font-extrabold">
                   <CheckCircle2 size={15} />
                   <span>
-                    Cocok: Nomor, Lampiran, dan Perihal pada file sesuai dengan
-                    input form.
+                    {bypassHeaderCheck
+                      ? 'Verifikasi manual dikonfirmasi — file surat siap diunggah.'
+                      : 'Cocok: Nomor, Lampiran, dan Perihal pada file sesuai dengan input form.'}
                   </span>
                 </div>
-                <div className="text-[11px] font-mono opacity-90">
-                  Nomor: {scannedHeader?.nomor} • Lampiran:{' '}
-                  {scannedHeader?.lampiran} • Perihal: {scannedHeader?.perihal}
-                </div>
+                {!bypassHeaderCheck && (
+                  <div className="text-[11px] font-mono opacity-90">
+                    Nomor: {scannedHeader?.nomor} • Lampiran:{' '}
+                    {scannedHeader?.lampiran} • Perihal: {scannedHeader?.perihal}
+                  </div>
+                )}
               </div>
             ) : (
               <div className="space-y-2 text-rose-800 dark:text-rose-200">
@@ -1350,21 +1517,31 @@ export default function PengurusSuratPage() {
                   <div className="flex items-center gap-1.5 font-extrabold">
                     <AlertTriangle size={15} />
                     <span>
-                      Peringatan: Data tidak sesuai dengan isi file — upload
-                      diblokir!
+                      Peringatan: Data belum cocok dengan hasil pindai otomatis
                     </span>
                   </div>
 
-                  {headerValidation.canAutoFill && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {headerValidation.canAutoFill && (
+                      <button
+                        type="button"
+                        onClick={handleApplyScannedFields}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold transition"
+                      >
+                        <Wand2 size={12} />
+                        <span>Gunakan Hasil Pindai File</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
-                      onClick={handleApplyScannedFields}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold transition"
+                      onClick={() => setBypassHeaderCheck(true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-400 bg-white dark:bg-red-950 text-rose-800 dark:text-rose-200 text-[11px] font-bold hover:bg-rose-100 transition"
                     >
-                      <Wand2 size={12} />
-                      <span>Gunakan Hasil Pindai File</span>
+                      <CheckCircle2 size={12} />
+                      <span>Konfirmasi Sudah Sesuai</span>
                     </button>
-                  )}
+                  </div>
                 </div>
 
                 <ul className="list-disc pl-5 text-[11px] space-y-0.5">
@@ -1621,7 +1798,6 @@ export default function PengurusSuratPage() {
               </button>
             </div>
 
-            {/* Peringatan Jika Tombol Download Diklik Padahal Template Belum Diupload */}
             {missingTemplateWarning && (
               <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 flex items-start justify-between gap-2 text-rose-800 dark:text-rose-200">
                 <div className="flex items-start gap-2">
@@ -1645,7 +1821,6 @@ export default function PengurusSuratPage() {
               </div>
             )}
 
-            {/* Filter Kategori Template */}
             <div className="flex flex-wrap items-center gap-1.5">
               {TEMPLATE_GROUPS.map((group) => (
                 <button
@@ -1663,7 +1838,6 @@ export default function PengurusSuratPage() {
               ))}
             </div>
 
-            {/* Daftar Kategori Template */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {filteredTemplates.map((spec) => {
                 const uploaded = masterTemplates[spec.id];
@@ -1715,13 +1889,12 @@ export default function PengurusSuratPage() {
                       )}
                     </div>
 
-                    {/* Input File Hidden per Kategori */}
                     <input
                       ref={(el) => {
                         templateFileRefs.current[spec.id] = el;
                       }}
                       type="file"
-                      accept=".doc,.docx,.pdf,image/*,.txt,.html"
+                      accept={SAFE_MOBILE_SURAT_ACCEPT}
                       onChange={(e) => handleUploadMasterTemplate(spec, e)}
                       className="hidden"
                     />

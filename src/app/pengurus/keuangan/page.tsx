@@ -65,9 +65,30 @@ const KATEGORI_BY_JENIS: Record<'MASUK' | 'KELUAR', string[]> = {
   KELUAR: KATEGORI_KELUAR_OPTIONS,
 };
 
-const API_BASE_URL = (
-  process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'
-).replace(/\/$/, '');
+function resolveApiBaseUrl(): string {
+  const configured = (
+    process.env.NEXT_PUBLIC_API_URL ||
+    process.env.NEXT_PUBLIC_API_BASE_URL ||
+    process.env.NEXT_PUBLIC_BACKEND_URL ||
+    ''
+  )
+    .trim()
+    .replace(/\/$/, '');
+
+  if (configured) return configured;
+
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname;
+    if (host === 'localhost' || host === '127.0.0.1') {
+      return 'http://localhost:3001';
+    }
+    // Di domain produksi (pmr-attendance.vercel.app), gunakan relative path (/api/...)
+    // agar diteruskan oleh Next.js rewrite/proxy jika NEXT_PUBLIC_API_URL belum diset
+    return '';
+  }
+
+  return '';
+}
 
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
 const ALLOWED_MIME_TYPES = [
@@ -162,6 +183,64 @@ function formatTanggalIndonesia(dateStr?: string | null): string {
     month: 'short',
     year: 'numeric',
   }).format(parsed);
+}
+
+// Kompres foto besar dari kamera HP agar unggahan via jaringan seluler cepat & anti-timeout
+async function compressImageIfNeeded(file: File): Promise<File> {
+  if (!file.type.startsWith('image/') || file.size <= 700 * 1024) {
+    return file;
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(file);
+
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const maxDim = 1600;
+      let { width, height } = img;
+
+      if (width > maxDim || height > maxDim) {
+        if (width >= height) {
+          height = Math.round((height * maxDim) / width);
+          width = maxDim;
+        } else {
+          width = Math.round((width * maxDim) / height);
+          height = maxDim;
+        }
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(file);
+        return;
+      }
+
+      ctx.drawImage(img, 0, 0, width, height);
+      canvas.toBlob(
+        (blob) => {
+          if (!blob || blob.size >= file.size) {
+            resolve(file);
+            return;
+          }
+          const cleanName = file.name.replace(/\.[^.]+$/, '') + '.jpg';
+          resolve(new File([blob], cleanName, { type: 'image/jpeg' }));
+        },
+        'image/jpeg',
+        0.82
+      );
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(file);
+    };
+
+    img.src = objectUrl;
+  });
 }
 
 export default function PengurusKeuanganPage() {
@@ -306,24 +385,33 @@ export default function PengurusKeuanganPage() {
 
   const uploadBuktiKasFile = async (file: File): Promise<string> => {
     const token = getStoredToken();
-    const formData = new FormData();
-    formData.append('file', file);
+    const baseUrl = resolveApiBaseUrl();
+    const readyFile = await compressImageIfNeeded(file);
 
-    const res = await fetch(`${API_BASE_URL}/api/pengurus/kas/upload-bukti`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: formData,
-    });
+    const formData = new FormData();
+    formData.append('file', readyFile);
+
+    let res: Response;
+    try {
+      res = await fetch(`${baseUrl}/api/pengurus/kas/upload-bukti`, {
+        method: 'POST',
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: formData,
+      });
+    } catch {
+      throw new Error(
+        'Tidak dapat terhubung ke server backend. Pastikan server & Cloudflare Tunnel aktif lalu muat ulang halaman.'
+      );
+    }
 
     const payload = await res.json().catch(() => ({}));
     if (!res.ok || !payload?.url) {
       throw new Error(
         payload?.error ||
           payload?.message ||
-          'Gagal mengunggah file bukti transaksi kas.'
+          `Gagal mengunggah bukti transaksi (HTTP ${res.status}).`
       );
     }
     return String(payload.url);
