@@ -330,13 +330,13 @@ export function ImportMembersModal({
         // Kirim payload lengkap (data lama dipertahankan + kolom kosong diisi)
         // agar endpoint PUT /api/admin/members/:id tidak gagal akibat field wajib kosong
         const patchPayload: Record<string, unknown> = {
-          nis: finalNis,
           nama: formatNamaKapital(String(matched.nama ?? nama), true) || nama,
           kelas: finalKelas || kelas,
           status_anggota: finalStatus,
           jabatan: finalJabatan,
         };
 
+        if (finalNis) patchPayload.nis = finalNis;
         if (finalNisn) patchPayload.nisn = finalNisn;
         if (finalJenisKelamin) patchPayload.jenis_kelamin = finalJenisKelamin;
         if (finalJurusan) patchPayload.jurusan = finalJurusan;
@@ -540,9 +540,16 @@ export function ImportMembersModal({
           `Melengkapi kolom kosong (${i + 1}/${rowsToUpdate.length}): ${item.nama}...`
         );
         try {
+          const sanitizedPatch: Record<string, unknown> = {
+            ...item.patchPayload,
+          };
+          if (sanitizedPatch.nis == null || sanitizedPatch.nis === '') {
+            delete sanitizedPatch.nis;
+          }
+
           await api.updateAdminMember(
             item.existingMember.id,
-            item.patchPayload as Partial<AdminMember>
+            sanitizedPatch as Parameters<typeof api.updateAdminMember>[1]
           );
           updatedSuccess++;
         } catch (err: unknown) {
