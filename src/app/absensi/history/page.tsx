@@ -22,12 +22,15 @@ import {
   RotateCcw,
   GraduationCap,
   ShieldCheck,
+  Award,
+  IdCard,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import * as XLSX from 'xlsx';
 import { api, HistoryResponse, ProfileResponse, ApiError } from '@/lib/api';
 import { isLoggedIn, clearSession, getUser, saveSession, getJwt } from '@/lib/auth';
 import { formatWitaDateTime } from '@/lib/time-client';
+import { formatKelasJurusan } from '@/lib/jurusan';
 import { STATUS_COLORS, StatusKehadiran } from '@/lib/constants';
 
 function readJwtClaims(token?: string | null): {
@@ -175,6 +178,7 @@ export default function HistoryPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterBulan, setFilterBulan] = useState('');
   const [showStatusGuide, setShowStatusGuide] = useState(false);
+  const [showKtaModal, setShowKtaModal] = useState(false);
 
   const loadHistory = useCallback(
     async (isManual = false) => {
@@ -297,18 +301,43 @@ export default function HistoryPage() {
     });
   }, [history, activeFilter, filterBulan, searchQuery]);
 
-  const { attendanceRate, presentCount, totalCount } = useMemo(() => {
-    if (!history || !history.summary.TOTAL) {
-      return { attendanceRate: 0, presentCount: 0, totalCount: 0 };
-    }
-    const present = (history.summary.HADIR ?? 0) + (history.summary.TERLAMBAT ?? 0);
-    const total = history.summary.TOTAL;
-    return {
-      attendanceRate: Math.round((present / total) * 100),
-      presentCount: present,
-      totalCount: total,
-    };
-  }, [history]);
+  const { attendanceRate, presentCount, totalCount, poinKeaktifan, predikatKeaktifan } =
+    useMemo(() => {
+      if (!history || !history.summary.TOTAL) {
+        return {
+          attendanceRate: 0,
+          presentCount: 0,
+          totalCount: 0,
+          poinKeaktifan: 0,
+          predikatKeaktifan: 'Anggota Terdaftar',
+        };
+      }
+      const hadir = history.summary.HADIR ?? 0;
+      const terlambat = history.summary.TERLAMBAT ?? 0;
+      const izinSakit = (history.summary.IZIN ?? 0) + (history.summary.SAKIT ?? 0);
+      const alfa = history.summary.ALPA ?? 0;
+      const present = hadir + terlambat;
+      const total = history.summary.TOTAL;
+      const rate = Math.round((present / total) * 100);
+      const poin = Math.max(
+        0,
+        hadir * 10 + terlambat * 7 + izinSakit * 4 - alfa * 5
+      );
+      const predikat =
+        rate >= 85
+          ? 'Sangat Aktif • Layak Pelantikan'
+          : rate >= 70
+            ? 'Aktif • Memenuhi Syarat'
+            : 'Perlu Peningkatan Kehadiran';
+
+      return {
+        attendanceRate: rate,
+        presentCount: present,
+        totalCount: total,
+        poinKeaktifan: poin,
+        predikatKeaktifan: predikat,
+      };
+    }, [history]);
 
   const hasActiveFilters =
     activeFilter !== 'SEMUA' || searchQuery.trim() !== '' || filterBulan !== '';
@@ -422,11 +451,38 @@ export default function HistoryPage() {
   }
 
   const rateBarColor =
-    attendanceRate >= 80
+    attendanceRate >= 85
       ? 'bg-emerald-400'
-      : attendanceRate >= 60
+      : attendanceRate >= 70
         ? 'bg-amber-400'
         : 'bg-rose-300';
+
+  const currentUserObj = getUser() as {
+    member_id?: string | number;
+    nama?: string;
+    nis?: string;
+    kelas?: string;
+    jabatan?: string;
+  } | null;
+  const profExtra = profile as (ProfileResponse & {
+    id?: string | number;
+    nis?: string;
+  }) | null;
+
+  const memberNamaVal = profile?.nama || currentUserObj?.nama || 'Anggota PMR';
+  const memberNisVal = profExtra?.nis || currentUserObj?.nis || '-';
+  const memberKelasVal = profile
+    ? formatKelasJurusan(profile.kelas, profile.jurusan)
+    : currentUserObj?.kelas || '-';
+  const ktaQrPayload = JSON.stringify({
+    unit: 'PMR-WIRA-SMKN1-PGB',
+    member_id: profExtra?.id ?? currentUserObj?.member_id ?? '-',
+    nis: memberNisVal,
+    nama: memberNamaVal,
+  });
+  const ktaQrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(
+    ktaQrPayload
+  )}`;
 
   return (
     <div className="space-y-5">
@@ -514,6 +570,15 @@ export default function HistoryPage() {
             )
           )}
 
+          <button
+            type="button"
+            onClick={() => setShowKtaModal(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 text-amber-100 text-xs font-extrabold border border-amber-300/40 transition"
+          >
+            <IdCard size={14} />
+            <span>KTA QR</span>
+          </button>
+
           <div className="flex items-center gap-2 ml-auto">
             <button
               type="button"
@@ -556,6 +621,37 @@ export default function HistoryPage() {
               pengajuan izin, serta tidak akan tercatat <strong>ALPA</strong> pada sesi baru.
             </p>
           </div>
+        </div>
+      )}
+
+      {/* A.2 Kartu Poin Keaktifan & Predikat Pelantikan */}
+      {history && !isAlumniExempt && totalCount > 0 && (
+        <div className="rounded-2xl bg-white/95 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/70 text-amber-600 dark:text-amber-300 flex items-center justify-center shrink-0">
+              <Award size={18} />
+            </div>
+            <div>
+              <p className="text-xs font-extrabold text-slate-900 dark:text-white">
+                Poin Keaktifan:{' '}
+                <span className="text-[#D32F2F] dark:text-red-400">
+                  {poinKeaktifan} pts
+                </span>
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {predikatKeaktifan} (Syarat pelantikan min. 85%)
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowKtaModal(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/70 text-[#D32F2F] dark:text-red-300 border border-red-200/70 dark:border-red-900/60 text-[11px] font-extrabold hover:bg-[#D32F2F] hover:text-white transition"
+          >
+            <IdCard size={13} />
+            <span>Lihat KTA Digital</span>
+          </button>
         </div>
       )}
 
@@ -847,6 +943,69 @@ export default function HistoryPage() {
           );
         })}
       </div>
+
+      {/* A.1 Modal Kartu Anggota Digital (KTA) & QR Code Pribadi */}
+      {showKtaModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowKtaModal(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl overflow-hidden bg-gradient-to-br from-[#B71C1C] via-[#D32F2F] to-[#7F0000] text-white shadow-2xl border border-white/20 p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/20 pb-3">
+              <div>
+                <p className="text-[10px] font-extrabold tracking-widest uppercase text-red-100">
+                  Kartu Tanda Anggota Digital
+                </p>
+                <h3 className="text-sm font-extrabold">
+                  PMR WIRA SMKN 1 PRINGGABAYA
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowKtaModal(false)}
+                className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
+                aria-label="Tutup KTA"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="flex flex-col items-center text-center space-y-3">
+              <div className="bg-white p-3 rounded-2xl shadow-lg">
+                <img
+                  src={ktaQrUrl}
+                  alt={`QR Code KTA ${memberNamaVal}`}
+                  className="w-40 h-40 object-contain"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <span className="inline-block px-2.5 py-0.5 rounded-full bg-white/15 text-[10px] font-extrabold uppercase">
+                  {profile?.jabatan || currentUserObj?.jabatan || memberRole} •{' '}
+                  {memberStatus}
+                </span>
+                <h4 className="text-lg font-extrabold tracking-tight">
+                  {memberNamaVal}
+                </h4>
+                <p className="text-xs text-red-100 font-mono">
+                  NIS: {memberNisVal} • {memberKelasVal}
+                </p>
+                <p className="text-[11px] text-amber-300 font-bold">
+                  Poin Keaktifan: {poinKeaktifan} pts ({attendanceRate}%)
+                </p>
+              </div>
+            </div>
+
+            <p className="text-[10px] text-center text-red-100/80 border-t border-white/15 pt-2.5">
+              Tunjukkan QR Code ini kepada pengurus saat verifikasi piket UKS,
+              peminjaman alat P3K, atau kegiatan unit.
+            </p>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

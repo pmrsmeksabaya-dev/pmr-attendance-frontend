@@ -22,6 +22,9 @@ import {
   FileCheck2,
   Layers,
   GraduationCap,
+  Award,
+  IdCard,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, ProfileResponse, HistoryResponse, ApiError } from '@/lib/api';
@@ -32,6 +35,7 @@ import { formatKelasJurusan } from '@/lib/jurusan';
 interface SessionMember {
   member_id?: string | number;
   nama?: string;
+  nis?: string;
   role?: string;
   kelas?: string;
   jenis_kelamin?: string;
@@ -86,6 +90,7 @@ export default function BerandaPage() {
   const [historySummary, setHistorySummary] = useState<HistoryResponse['summary'] | null>(null);
   const [now, setNow] = useState<Date | null>(null);
   const [loading, setLoading] = useState(true);
+  const [showKtaModal, setShowKtaModal] = useState(false);
 
   useEffect(() => {
     if (!isLoggedIn()) {
@@ -130,10 +135,12 @@ export default function BerandaPage() {
             const profWithStatus = prof as ProfileResponse & {
               status_anggota?: string;
               role?: string;
+              nis?: string;
             };
             const updatedSession = {
               ...existingUser,
               nama: prof.nama || existingUser.nama,
+              ...(profWithStatus.nis ? { nis: profWithStatus.nis } : {}),
               ...(prof.kelas ? { kelas: prof.kelas } : {}),
               ...(prof.jenis_kelamin ? { jenis_kelamin: prof.jenis_kelamin } : {}),
               ...(prof.jabatan ? { jabatan: prof.jabatan } : {}),
@@ -194,6 +201,8 @@ export default function BerandaPage() {
 
   const claims = readJwtClaims(getJwt());
   const profWithStatus = profile as (ProfileResponse & {
+    id?: string | number;
+    nis?: string;
     status_anggota?: string;
     role?: string;
   }) | null;
@@ -228,11 +237,40 @@ export default function BerandaPage() {
   const hadirCount = summaryMap.HADIR ?? 0;
   const terlambatCount = summaryMap.TERLAMBAT ?? 0;
   const izinSakitCount = (summaryMap.IZIN ?? 0) + (summaryMap.SAKIT ?? 0);
+  const alfaCount = summaryMap.ALFA ?? summaryMap.ALPHA ?? 0;
   const totalSessions = summaryMap.TOTAL ?? 0;
 
   const presentSessions = hadirCount + terlambatCount;
   const attendancePercent =
     totalSessions > 0 ? Math.round((presentSessions / totalSessions) * 100) : null;
+
+  // A.2 Skema Poin Keaktifan & Predikat Kelayakan Pelantikan
+  const poinKeaktifan = Math.max(
+    0,
+    hadirCount * 10 + terlambatCount * 7 + izinSakitCount * 4 - alfaCount * 5
+  );
+  const predikatKeaktifan =
+    attendancePercent === null
+      ? 'Anggota Terdaftar'
+      : attendancePercent >= 85
+        ? 'Sangat Aktif • Layak Pelantikan'
+        : attendancePercent >= 70
+          ? 'Aktif • Memenuhi Syarat'
+          : 'Perlu Peningkatan Kehadiran';
+
+  // A.1 Payload QR KTA Digital Anggota
+  const memberIdVal = profWithStatus?.id ?? sessionUser?.member_id ?? '-';
+  const memberNisVal = profWithStatus?.nis ?? sessionUser?.nis ?? '-';
+  const memberNamaVal = profile?.nama ?? sessionUser?.nama ?? 'Anggota PMR';
+  const ktaQrPayload = JSON.stringify({
+    unit: 'PMR-WIRA-SMKN1-PGB',
+    member_id: memberIdVal,
+    nis: memberNisVal,
+    nama: memberNamaVal,
+  });
+  const ktaQrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(
+    ktaQrPayload
+  )}`;
 
   return (
     <div className="space-y-5">
@@ -248,7 +286,7 @@ export default function BerandaPage() {
           className="pointer-events-none absolute -bottom-20 -left-12 h-44 w-44 rounded-full bg-rose-400/20 blur-2xl"
         />
 
-        {/* Baris Atas: Role Badge & Tombol Logout */}
+        {/* Baris Atas: Role Badge, KTA Digital & Tombol Logout */}
         <div className="relative flex items-start justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <span
@@ -280,16 +318,28 @@ export default function BerandaPage() {
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/12 hover:bg-white/22 active:scale-95 text-xs font-bold text-white/95 ring-1 ring-white/20 transition-all shrink-0"
-            title="Keluar dari akun"
-            aria-label="Logout"
-          >
-            <LogOut size={14} />
-            <span>Keluar</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowKtaModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 active:scale-95 text-xs font-bold text-amber-100 ring-1 ring-amber-300/40 transition-all"
+              title="Tampilkan Kartu Anggota & QR Code"
+            >
+              <IdCard size={14} />
+              <span>KTA QR</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/12 hover:bg-white/22 active:scale-95 text-xs font-bold text-white/95 ring-1 ring-white/20 transition-all"
+              title="Keluar dari akun"
+              aria-label="Logout"
+            >
+              <LogOut size={14} />
+              <span className="hidden sm:inline">Keluar</span>
+            </button>
+          </div>
         </div>
 
         {/* Identitas Anggota */}
@@ -298,7 +348,7 @@ export default function BerandaPage() {
             Palang Merah Remaja Wira • SMKN 1 Pringgabaya
           </p>
           <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white mt-0.5 truncate">
-            {profile?.nama ?? sessionUser?.nama ?? 'Anggota PMR'}
+            {memberNamaVal}
           </h2>
           {(kelasJurusanLabel || profile?.jabatan || sessionUser?.jabatan) && (
             <p className="text-xs sm:text-sm text-white/90 font-medium mt-1">
@@ -360,71 +410,120 @@ export default function BerandaPage() {
         </section>
       )}
 
-      {/* RINGKASAN KEHADIRAN SINGKAT */}
+      {/* A.2 REKAP KEHADIRAN, POIN KEAKTIFAN & PROGRESS KELAYAKAN */}
       {historySummary && (!isAlumniExempt || totalSessions > 0) && (
-        <section
-          aria-label="Ringkasan Kehadiran"
-          className="grid grid-cols-4 gap-2 sm:gap-3"
-        >
-          <Link
-            href="/absensi/history"
-            className="rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-800 p-3 text-center hover:border-emerald-400/60 transition"
-          >
-            <div className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-emerald-50 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 mb-1">
-              <CheckCircle2 size={14} />
-            </div>
-            <p className="text-base sm:text-lg font-extrabold font-mono text-slate-900 dark:text-white leading-tight">
-              {hadirCount}
-            </p>
-            <p className="text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
-              Hadir
-            </p>
-          </Link>
+        <section aria-label="Rekap Kehadiran dan Poin Keaktifan" className="space-y-3">
+          <div className="rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-800 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/70 text-amber-600 dark:text-amber-300 flex items-center justify-center">
+                  <Award size={17} />
+                </div>
+                <div>
+                  <p className="text-xs font-extrabold text-slate-900 dark:text-white">
+                    Poin Keaktifan: <span className="text-[#D32F2F] dark:text-red-400">{poinKeaktifan} pts</span>
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {predikatKeaktifan}
+                  </p>
+                </div>
+              </div>
 
-          <Link
-            href="/absensi/history"
-            className="rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-800 p-3 text-center hover:border-amber-400/60 transition"
-          >
-            <div className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-amber-50 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400 mb-1">
-              <AlertTriangle size={14} />
+              <button
+                type="button"
+                onClick={() => setShowKtaModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/70 text-[#D32F2F] dark:text-red-300 border border-red-200/70 dark:border-red-900/60 text-[11px] font-extrabold hover:bg-[#D32F2F] hover:text-white transition"
+              >
+                <IdCard size={13} />
+                <span>Buka KTA Digital</span>
+              </button>
             </div>
-            <p className="text-base sm:text-lg font-extrabold font-mono text-slate-900 dark:text-white leading-tight">
-              {terlambatCount}
-            </p>
-            <p className="text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
-              Terlambat
-            </p>
-          </Link>
 
-          <Link
-            href={isActiveMember ? '/absensi/izin' : '/absensi/history'}
-            className="rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-800 p-3 text-center hover:border-sky-400/60 transition"
-          >
-            <div className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-sky-50 dark:bg-sky-950/70 text-sky-600 dark:text-sky-400 mb-1">
-              <FileCheck2 size={14} />
-            </div>
-            <p className="text-base sm:text-lg font-extrabold font-mono text-slate-900 dark:text-white leading-tight">
-              {izinSakitCount}
-            </p>
-            <p className="text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
-              Izin/Sakit
-            </p>
-          </Link>
+            {attendancePercent !== null && (
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  <span>Target Kehadiran Pelantikan (Min. 85%)</span>
+                  <span className="font-extrabold text-slate-800 dark:text-white">
+                    {attendancePercent}%
+                  </span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      attendancePercent >= 85
+                        ? 'bg-emerald-500'
+                        : attendancePercent >= 70
+                          ? 'bg-amber-500'
+                          : 'bg-[#D32F2F]'
+                    }`}
+                    style={{ width: `${Math.min(100, attendancePercent)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
 
-          <Link
-            href="/absensi/history"
-            className="rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-800 p-3 text-center hover:border-[#D32F2F]/50 transition"
-          >
-            <div className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-red-50 dark:bg-red-950/70 text-[#D32F2F] dark:text-red-400 mb-1">
-              <Layers size={14} />
-            </div>
-            <p className="text-base sm:text-lg font-extrabold font-mono text-slate-900 dark:text-white leading-tight">
-              {totalSessions}
-            </p>
-            <p className="text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
-              Total Sesi
-            </p>
-          </Link>
+          <div className="grid grid-cols-4 gap-2 sm:gap-3">
+            <Link
+              href="/absensi/history"
+              className="rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-800 p-3 text-center hover:border-emerald-400/60 transition"
+            >
+              <div className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-emerald-50 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 mb-1">
+                <CheckCircle2 size={14} />
+              </div>
+              <p className="text-base sm:text-lg font-extrabold font-mono text-slate-900 dark:text-white leading-tight">
+                {hadirCount}
+              </p>
+              <p className="text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
+                Hadir
+              </p>
+            </Link>
+
+            <Link
+              href="/absensi/history"
+              className="rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-800 p-3 text-center hover:border-amber-400/60 transition"
+            >
+              <div className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-amber-50 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400 mb-1">
+                <AlertTriangle size={14} />
+              </div>
+              <p className="text-base sm:text-lg font-extrabold font-mono text-slate-900 dark:text-white leading-tight">
+                {terlambatCount}
+              </p>
+              <p className="text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
+                Terlambat
+              </p>
+            </Link>
+
+            <Link
+              href={isActiveMember ? '/absensi/izin' : '/absensi/history'}
+              className="rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-800 p-3 text-center hover:border-sky-400/60 transition"
+            >
+              <div className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-sky-50 dark:bg-sky-950/70 text-sky-600 dark:text-sky-400 mb-1">
+                <FileCheck2 size={14} />
+              </div>
+              <p className="text-base sm:text-lg font-extrabold font-mono text-slate-900 dark:text-white leading-tight">
+                {izinSakitCount}
+              </p>
+              <p className="text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
+                Izin/Sakit
+              </p>
+            </Link>
+
+            <Link
+              href="/absensi/history"
+              className="rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200/80 dark:border-slate-800 p-3 text-center hover:border-[#D32F2F]/50 transition"
+            >
+              <div className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-red-50 dark:bg-red-950/70 text-[#D32F2F] dark:text-red-400 mb-1">
+                <Layers size={14} />
+              </div>
+              <p className="text-base sm:text-lg font-extrabold font-mono text-slate-900 dark:text-white leading-tight">
+                {totalSessions}
+              </p>
+              <p className="text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
+                Total Sesi
+              </p>
+            </Link>
+          </div>
         </section>
       )}
 
@@ -658,6 +757,68 @@ export default function BerandaPage() {
             </div>
           </div>
         </section>
+      )}
+
+      {/* A.1 MODAL KARTU ANGGOTA DIGITAL (KTA) & QR CODE PRIBADI */}
+      {showKtaModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowKtaModal(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl overflow-hidden bg-gradient-to-br from-[#B71C1C] via-[#D32F2F] to-[#7F0000] text-white shadow-2xl border border-white/20 p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/20 pb-3">
+              <div>
+                <p className="text-[10px] font-extrabold tracking-widest uppercase text-red-100">
+                  Kartu Tanda Anggota Digital
+                </p>
+                <h3 className="text-sm font-extrabold">
+                  PMR WIRA SMKN 1 PRINGGABAYA
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowKtaModal(false)}
+                className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
+                aria-label="Tutup KTA"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="flex flex-col items-center text-center space-y-3">
+              <div className="bg-white p-3 rounded-2xl shadow-lg">
+                <img
+                  src={ktaQrUrl}
+                  alt={`QR Code KTA ${memberNamaVal}`}
+                  className="w-40 h-40 object-contain"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <span className="inline-block px-2.5 py-0.5 rounded-full bg-white/15 text-[10px] font-extrabold uppercase">
+                  {profile?.jabatan || sessionUser?.jabatan || badge.label} • {memberStatus}
+                </span>
+                <h4 className="text-lg font-extrabold tracking-tight">
+                  {memberNamaVal}
+                </h4>
+                <p className="text-xs text-red-100 font-mono">
+                  NIS: {memberNisVal} • {kelasJurusanLabel || '-'}
+                </p>
+                <p className="text-[11px] text-amber-300 font-bold">
+                  Poin Keaktifan: {poinKeaktifan} pts ({attendancePercent ?? 100}%)
+                </p>
+              </div>
+            </div>
+
+            <p className="text-[10px] text-center text-red-100/80 border-t border-white/15 pt-2.5">
+              Tunjukkan QR Code ini kepada pengurus saat verifikasi piket UKS,
+              peminjaman alat P3K, atau kegiatan unit.
+            </p>
+          </div>
+        </div>
       )}
     </div>
   );

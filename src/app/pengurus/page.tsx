@@ -23,6 +23,7 @@ import { toast } from 'sonner';
 import { apiFetch, ApiError } from '@/lib/api';
 import { clearSession } from '@/lib/auth';
 import { OfficialDocActions } from '@/components/pengurus/OfficialDocModals';
+import { PengurusOpsHub } from '@/components/pengurus/PengurusOpsHub';
 
 interface DashboardSummary {
   totalAnggota: number;
@@ -510,6 +511,9 @@ export default function PengurusHomePage() {
           )}
         </div>
       </div>
+
+      {/* Hub Operasional Pengurus (Early Warning Alfa, Piket UKS, Stok Obat & Laporan Bulanan) */}
+      <PengurusOpsHub />
 
       {/* Akses Cepat Bidang & Divisi */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

@@ -24,11 +24,14 @@ import {
   Image as ImageIcon,
   GraduationCap,
   ShieldCheck,
+  IdCard,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, ApiError, IzinRequestItem } from '@/lib/api';
-import { isLoggedIn, clearSession, getJwt } from '@/lib/auth';
+import { isLoggedIn, clearSession, getJwt, getUser } from '@/lib/auth';
 import { formatWitaDate, formatWitaDateTime } from '@/lib/time-client';
+import { formatKelasJurusan } from '@/lib/jurusan';
 
 type MyIzinDisplayItem = IzinRequestItem & {
   keterangan?: string | null;
@@ -97,6 +100,14 @@ export default function MemberIzinPage() {
   const [history, setHistory] = useState<MyIzinDisplayItem[]>([]);
   const [memberStatus, setMemberStatus] = useState<string>('AKTIF');
   const [memberRole, setMemberRole] = useState<string>('anggota');
+  const [memberProfile, setMemberProfile] = useState<{
+    id?: string | number;
+    nis?: string;
+    nama?: string;
+    kelas?: string;
+    jurusan?: string;
+    jabatan?: string;
+  } | null>(null);
   const [checkingProfile, setCheckingProfile] = useState(true);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -105,6 +116,7 @@ export default function MemberIzinPage() {
     'IDLE'
   );
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
+  const [showKtaModal, setShowKtaModal] = useState(false);
 
   const [form, setForm] = useState({
     tanggal: getTodayWitaDate(),
@@ -118,7 +130,6 @@ export default function MemberIzinPage() {
   const isAlumniExempt = memberStatus === 'ALUMNI';
   const isNonAktif = memberStatus !== 'AKTIF' && !isAlumniExempt;
 
-  // Bersihkan object URL pratinjau gambar saat file diganti/unmount
   useEffect(() => {
     if (!selectedFile || !selectedFile.type.startsWith('image/')) {
       setFilePreviewUrl(null);
@@ -204,6 +215,14 @@ export default function MemberIzinPage() {
 
         setMemberStatus(resolvedStatus);
         setMemberRole(resolvedRole);
+        setMemberProfile({
+          id: profile?.id,
+          nis: profile?.nis,
+          nama: profile?.nama,
+          kelas: profile?.kelas,
+          jurusan: profile?.jurusan,
+          jabatan: profile?.jabatan,
+        });
 
         if (resolvedStatus !== 'AKTIF') {
           setLoading(false);
@@ -211,7 +230,6 @@ export default function MemberIzinPage() {
         }
       }
     } catch {
-      // Fallback ke status dari JWT bila endpoint profil tidak terjangkau
       if (jwtStatus && jwtStatus !== 'AKTIF') {
         setLoading(false);
         return;
@@ -356,7 +374,6 @@ export default function MemberIzinPage() {
       setSubmitting(true);
       const token = getJwt() || '';
 
-      // Langkah 1: Unggah file dokumentasi ke Supabase Storage via backend
       setUploadStep('UPLOADING');
       const formData = new FormData();
       formData.append('file', selectedFile);
@@ -388,7 +405,6 @@ export default function MemberIzinPage() {
         );
       }
 
-      // Langkah 2: Simpan pengajuan izin beserta bukti_url
       setUploadStep('SAVING');
       const submitRes = await fetch(`${API_BASE_URL}/api/public/me/izin`, {
         method: 'POST',
@@ -464,6 +480,29 @@ export default function MemberIzinPage() {
   const trimmedLen = form.alasan.trim().length;
   const canSubmit = !submitting && trimmedLen >= 5 && Boolean(selectedFile);
 
+  const sessionObj = getUser() as {
+    member_id?: string | number;
+    nis?: string;
+    nama?: string;
+    kelas?: string;
+    jabatan?: string;
+  } | null;
+
+  const memberNamaVal = memberProfile?.nama || sessionObj?.nama || 'Anggota PMR';
+  const memberNisVal = memberProfile?.nis || sessionObj?.nis || '-';
+  const memberKelasVal = memberProfile?.kelas
+    ? formatKelasJurusan(memberProfile.kelas, memberProfile.jurusan)
+    : sessionObj?.kelas || '-';
+  const ktaQrPayload = JSON.stringify({
+    unit: 'PMR-WIRA-SMKN1-PGB',
+    member_id: memberProfile?.id ?? sessionObj?.member_id ?? '-',
+    nis: memberNisVal,
+    nama: memberNamaVal,
+  });
+  const ktaQrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(
+    ktaQrPayload
+  )}`;
+
   return (
     <div className="mx-auto max-w-3xl space-y-6">
       {/* HERO HEADER */}
@@ -493,7 +532,7 @@ export default function MemberIzinPage() {
             </p>
           </div>
 
-          <div className="flex items-center gap-2 self-start shrink-0">
+          <div className="flex flex-wrap items-center gap-2 self-start shrink-0">
             <Link
               href="/absensi"
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/12 hover:bg-white/20 active:scale-[0.98] border border-white/20 text-xs font-bold text-white transition"
@@ -501,6 +540,15 @@ export default function MemberIzinPage() {
               <ArrowLeft className="h-3.5 w-3.5" />
               <span>Beranda</span>
             </Link>
+
+            <button
+              type="button"
+              onClick={() => setShowKtaModal(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 active:scale-[0.98] border border-amber-300/40 text-xs font-extrabold text-amber-100 transition"
+            >
+              <IdCard className="h-3.5 w-3.5" />
+              <span>KTA QR</span>
+            </button>
 
             <Link
               href="/absensi/history"
@@ -988,6 +1036,67 @@ export default function MemberIzinPage() {
             )}
           </div>
         </>
+      )}
+
+      {/* MODAL KARTU ANGGOTA DIGITAL (KTA) & QR CODE PRIBADI */}
+      {showKtaModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowKtaModal(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl overflow-hidden bg-gradient-to-br from-[#B71C1C] via-[#D32F2F] to-[#7F0000] text-white shadow-2xl border border-white/20 p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/20 pb-3">
+              <div>
+                <p className="text-[10px] font-extrabold tracking-widest uppercase text-red-100">
+                  Kartu Tanda Anggota Digital
+                </p>
+                <h3 className="text-sm font-extrabold">
+                  PMR WIRA SMKN 1 PRINGGABAYA
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowKtaModal(false)}
+                className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
+                aria-label="Tutup KTA"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="flex flex-col items-center text-center space-y-3">
+              <div className="bg-white p-3 rounded-2xl shadow-lg">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={ktaQrUrl}
+                  alt={`QR Code KTA ${memberNamaVal}`}
+                  className="w-40 h-40 object-contain"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <span className="inline-block px-2.5 py-0.5 rounded-full bg-white/15 text-[10px] font-extrabold uppercase">
+                  {memberProfile?.jabatan || sessionObj?.jabatan || memberRole} •{' '}
+                  {memberStatus}
+                </span>
+                <h4 className="text-lg font-extrabold tracking-tight">
+                  {memberNamaVal}
+                </h4>
+                <p className="text-xs text-red-100 font-mono">
+                  NIS: {memberNisVal} • {memberKelasVal}
+                </p>
+              </div>
+            </div>
+
+            <p className="text-[10px] text-center text-red-100/80 border-t border-white/15 pt-2.5">
+              Tunjukkan QR Code ini kepada pengurus saat verifikasi piket UKS,
+              peminjaman alat P3K, atau kegiatan unit.
+            </p>
+          </div>
+        </div>
       )}
     </div>
   );
